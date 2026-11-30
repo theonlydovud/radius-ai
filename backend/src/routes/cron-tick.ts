@@ -5,6 +5,11 @@ import { refreshInstagramTokens } from "../lib/instagram";
 import { ensureLeadsBotWebhook } from "../lib/lead-notify";
 import { ensureDexaBotWebhook } from "../lib/dexa-bot";
 import { checkTrafficSpikes } from "../lib/security";
+import { background } from "../lib/background";
+import { schedulePauseEnds } from "../lib/pause-end";
+import { cleanupMedia } from "../lib/media";
+import { cleanupSentMessages } from "../lib/instagram";
+import { isLearningTime, nightStart, runLearning, sendLearningDigest } from "../lib/learning";
 
 /**
  * POST /api/cron/tick — раз в минуту. На Vercel нет постоянного процесса, поэтому всё,
@@ -12,6 +17,10 @@ import { checkTrafficSpikes } from "../lib/security";
  * migration-serverless.sql) с заголовком x-cron-key = CRON_SECRET:
  *   - напоминания по заявкам (контроль сроков);
  *   - ответы клиентам, оставшимся без ответа;
+ *   - мягкие паузы, которые закончились или закончатся до следующего тика;
+ *   - ночью (03:00 по Ташкенту) — разбор ответов человека для «Обучения»;
+ *   - раз в день (09:00 по Ташкенту) — сводка «Обучения» руководителям;
+ *   - раз в сутки — удаление файлов клиентов старше 30 дней;
  *   - раз в час — вебхуки ботов Telegram смотрят на нас;
  *   - раз в сутки — продление токенов Instagram (живут 60 дней).
  * Повторный или одновременный тик безопасен: напоминания и ответы защищены отметками в базе.
@@ -38,7 +47,14 @@ async function tick(req: Request) {
   if (!authorized(req)) return new Response("Forbidden", { status: 403 });
   const now = new Date();
   const force = new URL(req.url).searchParams.get("force");
-  const tasks: Promise<unknown>[] = [step("reminders", () => runReminders(now)), step("recovery", () => recoverMissedReplies())];
+  const tasks: Promise<unknown>[] = [step("reminders", () => runReminders(now)), step("recovery", () => recoverMissedReplies()), step("pauses", () => schedulePauseEnds())];
+  // Разбор занимает минуты, а планировщик ждёт ответа меньше минуты, — поэтому в фоне.
+  // force=learning — разобрать всё сейчас, не дожидаясь ночи (для проверки).
+  if (isLearningTime(now) || force === "learning") background(runLearning(force === "learning" ? now : nightStart(now)), "learning");
+  if ((now.getUTCHours() === 4 && now.getUTCMinutes() === 0) || force === "digest") tasks.push(step("learning-digest", () => sendLearningDigest()));
+  if ((now.getUTCHours() === 22 && now.getUTCMinutes() === 15) || force === "cleanup") {
+    tasks.push(step("media-cleanup", () => cleanupMedia()), step("sent-cleanup", () => cleanupSentMessages()));
+  }
   if (now.getUTCMinutes() === 5 || force === "webhooks") {
     tasks.push(step("webhooks", () => Promise.all([ensureLeadsBotWebhook(), ensureDexaBotWebhook()])));
   }

@@ -1,3 +1,5 @@
+import type { MediaItem } from "../lib/media";
+
 export type Platform = "instagram" | "telegram";
 export type AccountStatus = "connected" | "disconnected" | "error";
 
@@ -130,4 +132,8 @@ export interface LeadStats {
 export interface SandboxChatMessage {
   role: "user" | "model";
   text: string;
+  /** Вложения сообщения (песочница). */
+  media?: MediaItem[];
+  /** Сообщение написал человек, а не ИИ. */
+  manager?: boolean;
 }

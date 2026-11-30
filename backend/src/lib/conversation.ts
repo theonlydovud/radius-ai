@@ -14,6 +14,8 @@ import { companyAi, type CompanyAi } from "./ai-key";
 import { notifyNewLead, notifyNewLeadPersonal, notifyPartner } from "./lead-notify";
 import { assignNextManager } from "./managers";
 import { serverless, sleep } from "./background";
+import { modelText, type MediaItem, type MediaTurn } from "./media";
+import { botMayWrite } from "./pause";
 
 /**
  * Общие хелперы для вебхуков Instagram: находят или создают
@@ -26,7 +28,8 @@ export async function getOrCreateSession(
   supabase: any,
   accountId: string,
   clientId: string,
-  clientName: string
+  /** Имя нужно только новой сессии: функция — чтобы не запрашивать его у Instagram каждый раз. */
+  clientName: string | (() => Promise<string>)
 ) {
   // Берём самую свежую незакрытую сессию ЭТОГО клиента в ЭТОМ аккаунте.
   // Раньше здесь был .maybeSingle(): при двух и более открытых сессиях он
@@ -49,7 +52,7 @@ export async function getOrCreateSession(
 
   const { data, error } = await supabase
     .from("chat_sessions")
-    .insert({ account_id: accountId, client_id: clientId, client_name: clientName, status: "ai_active" })
+    .insert({ account_id: accountId, client_id: clientId, client_name: typeof clientName === "string" ? clientName : await clientName(), status: "ai_active" })
     .select()
     .single();
 
@@ -63,19 +66,24 @@ export async function getOrCreateSession(
  * Раньше было order(asc).limit(20) — это ПЕРВЫЕ 20 сообщений диалога,
  * и после 20-го бот переставал видеть свежую переписку.
  */
-export async function getHistory(supabase: any, sessionId: string, limit = 40) {
+export async function getHistory(supabase: any, sessionId: string, limit = 40): Promise<(MediaTurn & { role: "user" | "model" })[]> {
+  // «*» — колонки media до миграции нет.
   const { data } = await supabase
     .from("messages")
-    .select("sender, text")
+    .select("*")
     .eq("session_id", sessionId)
     .order("created_at", { ascending: false })
     .limit(limit);
 
-  return ((data ?? []) as { sender: string; text: string }[])
+  return ((data ?? []) as { sender: string; text: string; media?: MediaItem[] | null }[])
     .reverse()
     .map((m) => ({
-      role: (m.sender === "user" ? "user" : "model") as "user" | "model",
-      text: m.text,
+      role: m.sender === "user" ? "user" : "model",
+      // text — с пометками о вложениях (для модели), raw — как в базе.
+      text: modelText(m.text, m.media, m.sender === "user"),
+      raw: m.text,
+      media: m.media ?? [],
+      manager: m.sender === "manager",
     }));
 }
 
@@ -91,17 +99,17 @@ function speaker(roleOrSender: string): Line["who"] {
 }
 
 /** Поля заявки: извлекает Gemini, телефон подстраховывается регуляркой по словам клиента. */
-async function extractFields(lines: Line[], ai?: CompanyAi | null): Promise<ExtractedLeadFields | null> {
+async function extractFields(lines: Line[], companyName: string, ai?: CompanyAi | null): Promise<ExtractedLeadFields | null> {
   const conversation = lines.map((l) => `${l.who}: ${l.text}`).join("\n");
   const clientText = lines.filter((l) => l.who === "Клиент").map((l) => l.text).join("\n");
-  const raw = await extractLeadFieldsWithGemini(conversation, ai);
+  const raw = await extractLeadFieldsWithGemini(conversation, companyName, ai);
   if (!raw) return null;
   return sanitizeLeadFields({ ...raw, phone: raw.phone ?? extractPhone(clientText) });
 }
 
 /**
  * Заявка в едином виде для обоих типов компаний:
- *   cargo   (Radius) — маршрут, вес, груз, телефон;
+ *   cargo   (логистика) — маршрут, вес, груз, телефон;
  *   generic (все остальные) — что хочет клиент и телефон.
  */
 type Extracted = { complete: boolean; phone?: string; data: Record<string, string | undefined> };
@@ -109,7 +117,7 @@ type Extracted = { complete: boolean; phone?: string; data: Record<string, strin
 async function extract(lines: Line[], company: AuthCompany): Promise<Extracted | null> {
   const own = await companyAi(company.id);
   if (company.lead_kind === "cargo") {
-    const f = await extractFields(lines, own);
+    const f = await extractFields(lines, company.name, own);
     if (!f) return null;
     return {
       complete: isLeadComplete(f),
@@ -146,8 +154,9 @@ export async function maybeCreateOrUpdateLead(
   supabase: any,
   sessionId: string,
   clientName: string,
-  history: { role: string; text: string }[],
-  latestReply: string,
+  history: { role: string; text: string; manager?: boolean }[],
+  /** Ответ, который бот только что отправил; null — бот не писал (конец паузы, последним писал человек). */
+  latestReply: string | null,
   company: AuthCompany | null,
   attempt = 1
 ) {
@@ -170,15 +179,17 @@ export async function maybeCreateOrUpdateLead(
     if (lastLead) {
       const { data: fresh } = await supabase
         .from("messages")
-        .select("sender, text")
+        .select("*")
         .eq("session_id", sessionId)
         .gt("created_at", lastLead.created_at)
         .order("created_at", { ascending: true });
-      lines = ((fresh ?? []) as { sender: string; text: string }[]).map((m) => ({ who: speaker(m.sender), text: m.text }));
+      lines = ((fresh ?? []) as { sender: string; text: string; media?: MediaItem[] | null }[]).map((m) => ({ who: speaker(m.sender), text: modelText(m.text, m.media, m.sender === "user") }));
     } else {
-      lines = history.map((h) => ({ who: speaker(h.role), text: h.text }));
+      lines = history.map((h) => ({ who: h.manager ? "Менеджер" : speaker(h.role), text: h.text }));
     }
-    if (lines[lines.length - 1]?.text !== latestReply) lines.push({ who: "Бот", text: latestReply });
+    if (latestReply !== null && lines[lines.length - 1]?.text !== latestReply) lines.push({ who: "Бот", text: latestReply });
+    // После последней заявки клиент ничего не писал — разбирать нечего, лимит Gemini не тратим.
+    if (latestReply === null && !lines.some((l) => l.who === "Клиент")) return;
 
     const fields = await extract(lines, company);
     if (!fields) {
@@ -203,6 +214,9 @@ export async function maybeCreateOrUpdateLead(
       }
       return;
     }
+    // Пока данные разбирались, клиенту ответил человек: во время паузы бот заявки не создаёт и не меняет.
+    // После паузы заявка соберётся из этой же переписки.
+    if (company.settings.flags.human_pause && !(await botMayWrite(sessionId))) return;
     console.log(`[Lead Extraction] session ${sessionId.slice(0, 8)}: ${lastLead ? "после последней заявки" : "новая"} →`, fields);
 
     if (fields.complete) {

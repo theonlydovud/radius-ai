@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   description: "Как DexaAI обрабатывает данные компаний и их клиентов из Instagram Direct. Privacy Policy of DexaAI.",
 };
 
-const UPDATED = "20.11.2026";
+const UPDATED = "30.11.2026";
 const BOT = "https://t.me/dexaai_bot";
 
 function H2({ children, id }: { children: React.ReactNode; id?: string }) {
@@ -80,7 +80,8 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
           </li>
           <li>
             <b>Сообщения в Instagram Direct компании:</b> текст сообщений клиентов и ответов, ID отправителя в Instagram, имя или имя
-            пользователя из профиля, время сообщений.
+            пользователя из профиля, время сообщений. Также голосовые сообщения, фото и материалы, которыми клиент поделился, и их
+            расшифровки и описания.
           </li>
           <li>
             <b>Данные заявки,</b> которые клиент сам сообщает в переписке: что ему нужно (например, маршрут и груз), номер телефона.
@@ -96,15 +97,23 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
 
         <H2>Кто ещё обрабатывает данные</H2>
         <ul className="mt-2 list-disc space-y-1.5 pl-5">
-          <li>Supabase — хранение базы данных;</li>
-          <li>Google (Gemini API) — формирование ответов по тексту сообщений;</li>
-          <li>Render и Vercel — работа серверов и сайта;</li>
-          <li>Telegram — уведомления сотрудникам компании о заявках.</li>
+          <li>Supabase — хранение базы данных и файлов из переписки;</li>
+          <li>
+            Google (Gemini API) — формирование ответов, расшифровка голосовых, описание изображений, разбор заявок и поиск в ответах
+            сотрудников полезных фактов для бота. Эти факты бот использует, только если их подтвердил руководитель компании;
+          </li>
+          <li>Vercel — работа серверов и сайта;</li>
+          <li>Telegram — уведомления сотрудникам компании о заявках и сообщениях клиентов;</li>
+          <li>
+            Anthropic (Claude) — только если руководитель компании сам подключил Claude. Тогда его Claude получает доступ к настройкам
+            бота, а на некоторых тарифах ещё и к переписке, заявкам и статистике. Доступ можно отключить в «Настройках».
+          </li>
         </ul>
 
         <H2>Хранение и защита</H2>
         <p>
-          Данные хранятся, пока компания пользуется DexaAI. Соединения защищены HTTPS, токены доступа хранятся только на сервере, доступ
+          Данные хранятся, пока компания пользуется DexaAI. Файлы из переписки (голосовые и изображения) удаляются примерно через
+          30 дней, расшифровки и описания остаются в истории переписки. Соединения защищены HTTPS, токены доступа хранятся только на сервере, доступ
           к данным компании есть только у её сотрудников по личному входу. Когда компания отключает Instagram, токен доступа удаляется.
         </p>
 
@@ -154,7 +163,8 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
           </li>
           <li>
             <b>Instagram Direct messages of the Business:</b> text of customer messages and replies, the sender&apos;s Instagram-scoped ID,
-            profile name or username, message timestamps.
+            profile name or username, message timestamps. This also includes voice messages, photos and content shared by the customer,
+            and their transcripts and descriptions.
           </li>
           <li>
             <b>Lead details</b> the customer provides in the conversation, such as what they need and a phone number.
@@ -170,15 +180,23 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
 
         <H2>Service providers</H2>
         <ul className="mt-2 list-disc space-y-1.5 pl-5">
-          <li>Supabase — database hosting;</li>
-          <li>Google (Gemini API) — generating replies from message text;</li>
-          <li>Render and Vercel — server and website hosting;</li>
-          <li>Telegram — lead notifications to the Business&apos;s staff.</li>
+          <li>Supabase — database and conversation file storage;</li>
+          <li>
+            Google (Gemini API) — generating replies, transcribing voice messages, describing images, extracting lead details and
+            finding useful facts for the bot in staff replies. The bot uses these facts only after the Business owner approves them;
+          </li>
+          <li>Vercel — server and website hosting;</li>
+          <li>Telegram — notifications to the Business&apos;s staff about leads and customer messages;</li>
+          <li>
+            Anthropic (Claude) — only if the Business owner connects Claude. The owner&apos;s Claude can then access the bot&apos;s
+            settings and, on some plans, conversations, leads and statistics. Access can be turned off in Settings.
+          </li>
         </ul>
 
         <H2>Retention and security</H2>
         <p>
-          We keep data while the Business uses DexaAI. Connections use HTTPS, access tokens are stored on the server only, and only the
+          We keep data while the Business uses DexaAI. Conversation files (voice messages and images) are deleted after about
+          30 days; transcripts and descriptions stay in the conversation history. Connections use HTTPS, access tokens are stored on the server only, and only the
           Business&apos;s own staff can access its data with personal logins. When a Business disconnects Instagram, the access token is
           deleted.
         </p>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState, useEffect } from "react";
-import { Send, Sparkles, RotateCcw, AlertTriangle } from "lucide-react";
+import { Send, Sparkles, RotateCcw, AlertTriangle, Paperclip, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { SandboxChatMessage } from "@/types";
@@ -9,10 +9,26 @@ import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import { AccountPicker } from "@/components/bot-selector";
 import { useAccountFilter } from "@/components/account-switcher";
+import { useCurrentUser } from "@/components/current-user";
+import { MessageBody } from "@/components/chat-parts";
+
+/** Vercel принимает запрос до 4,5 МБ, а в нём файлы на треть больше. */
+const MAX_FILES_BYTES = 3 * 1024 * 1024;
+
+function toBase64(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
 
 interface DisplayMessage extends SandboxChatMessage {
   id: string;
   isError?: boolean;
+  /** Названия отправленных файлов. */
+  files?: string[];
 }
 
 export default function PlaygroundPage() {
@@ -25,6 +41,11 @@ export default function PlaygroundPage() {
   ]);
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileError, setFileError] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+  const { company } = useCurrentUser();
+  const mediaEnabled = company.settings?.flags?.media === true;
   const scrollRef = useRef<HTMLDivElement>(null);
   // Тестируется аккаунт, выбранный на этой странице (не значение из памяти браузера:
   // в одном браузере могли работать разные компании).
@@ -42,23 +63,27 @@ export default function PlaygroundPage() {
 
   async function handleSend() {
     const text = input.trim();
-    if (!text || isTyping || !account) return;
+    if ((!text && !files.length) || isTyping || !account) return;
 
-    const userMsg: DisplayMessage = { id: crypto.randomUUID(), role: "user", text };
+    const attached = files;
+    const userMsg: DisplayMessage = { id: crypto.randomUUID(), role: "user", text: [text, ...attached.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n") };
     // История отправляется БЕЗ текущего сообщения — оно уже передаётся
     // отдельным полем "message". Если включить его в history тоже,
     // получится задвоенный "user"-ход подряд, из-за которого Gemini
     // теряет контекст предыдущих сообщений (см. normalizeHistory в
     // src/lib/gemini.ts — там та же защита стоит и на сервере).
     const historyForRequest = messages
-      .filter((m) => m.id !== "welcome")
-      .map((m) => ({ role: m.role, text: m.text }));
+      .filter((m) => m.id !== "welcome" && !m.isError)
+      .map((m) => ({ role: m.role, text: m.text, media: m.media }));
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
     setInput("");
+    setFiles([]);
+    setFileError("");
     setIsTyping(true);
 
     try {
+      const payload = await Promise.all(attached.map(async (f) => ({ mime: f.type, data: await toBase64(f) })));
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -66,10 +91,13 @@ export default function PlaygroundPage() {
           message: text,
           history: historyForRequest,
           account_id: account?.id ?? null,
+          ...(payload.length ? { files: payload } : {}),
         }),
       });
 
       const data = await res.json();
+      // Расшифровка и разбор файлов: показываем и передаём дальше в истории.
+      if (data.media?.length) setMessages((prev) => prev.map((m) => (m.id === userMsg.id ? { ...m, text: data.text, media: data.media, files: attached.map((f) => f.name) } : m)));
 
       setMessages((prev) => [
         ...prev,
@@ -145,7 +173,12 @@ export default function PlaygroundPage() {
                   )}
                 >
                   {m.isError && <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />}
-                  <span>{m.text}</span>
+                  <div className="min-w-0">
+                    {m.files?.map((name, i) => (
+                      <p key={i} className="truncate text-xs opacity-80">📎 {name}</p>
+                    ))}
+                    {m.media?.length ? <MessageBody message={m} /> : <span className="whitespace-pre-wrap">{m.text}</span>}
+                  </div>
                 </div>
               </div>
             ))}
@@ -164,8 +197,43 @@ export default function PlaygroundPage() {
         </div>
 
         <div className="border-t border-slate-200 p-4">
+          {(files.length > 0 || fileError) && (
+            <div className="mx-auto mb-2 flex max-w-2xl flex-wrap items-center gap-1.5 text-xs">
+              {files.map((f, i) => (
+                <span key={i} className="inline-flex max-w-[14rem] items-center gap-1 rounded-md bg-slate-100 px-2 py-1 text-slate-700">
+                  <span className="truncate">{f.name}</span>
+                  <button type="button" onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} aria-label={t("Убрать")}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+              {fileError && <span className="text-red-600">{fileError}</span>}
+            </div>
+          )}
           <div className="mx-auto flex max-w-2xl items-center gap-2">
-            <Sparkles className="h-4 w-4 shrink-0 text-slate-300" />
+            {mediaEnabled ? (
+              <>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  multiple
+                  accept="audio/*,image/*,video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const next = [...files, ...Array.from(e.target.files ?? [])];
+                    e.target.value = "";
+                    const fits = next.length <= 10 && next.reduce((n, f) => n + f.size, 0) <= MAX_FILES_BYTES;
+                    setFileError(fits ? "" : t("До 10 файлов, вместе не больше 3 МБ."));
+                    if (fits) setFiles(next);
+                  }}
+                />
+                <Button type="button" variant="ghost" size="icon" onClick={() => fileRef.current?.click()} disabled={isTyping} aria-label={t("Прикрепить голосовое или фото")} title={t("Прикрепить голосовое или фото")}>
+                  <Paperclip className="h-4 w-4" />
+                </Button>
+              </>
+            ) : (
+              <Sparkles className="h-4 w-4 shrink-0 text-slate-300" />
+            )}
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -173,7 +241,7 @@ export default function PlaygroundPage() {
               placeholder={t("Напишите как клиент, например: «Здравствуйте, расскажите подробнее»")}
               className="flex-1 rounded-lg border border-slate-200 bg-surface px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-brand"
             />
-            <Button size="icon" onClick={handleSend} disabled={isTyping || !input.trim()}>
+            <Button size="icon" onClick={handleSend} disabled={isTyping || (!input.trim() && !files.length)}>
               <Send className="h-4 w-4" />
             </Button>
           </div>

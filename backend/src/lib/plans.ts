@@ -5,7 +5,7 @@ import { createAdminClient } from "./supabase/server";
  * меняются там, без деплоя. Здесь — те же значения на случай, если таблицы ещё нет.
  */
 
-export const FEATURES = ["manual_leads", "chat_history", "stats", "lead_transfer", "assistant", "deal"] as const;
+export const FEATURES = ["manual_leads", "chat_history", "stats", "lead_transfer", "assistant", "deal", "mcp_data"] as const;
 export type Feature = (typeof FEATURES)[number];
 export type Features = Record<Feature, boolean>;
 
@@ -21,13 +21,14 @@ export type Plan = {
   sort_order: number;
 };
 
-const f = (manual_leads: boolean, chat_history: boolean, stats: boolean, lead_transfer: boolean, assistant: boolean, deal = lead_transfer): Features => ({
+const f = (manual_leads: boolean, chat_history: boolean, stats: boolean, lead_transfer: boolean, assistant: boolean, deal = lead_transfer, mcp_data = assistant): Features => ({
   manual_leads,
   chat_history,
   stats,
   lead_transfer,
   assistant,
   deal,
+  mcp_data,
 });
 
 export const ALL_FEATURES = f(true, true, true, true, true, true);
@@ -57,7 +58,13 @@ export async function getPlans(): Promise<Plan[]> {
         extra_user_price: p.extra_user_price == null ? null : Number(p.extra_user_price),
         messages_limit: Number(p.messages_limit) || 0,
         // Флага ещё нет в таблице (до migration-deals.sql) — блок сделки как у менеджеров: Business и Pro.
-        features: Object.fromEntries(FEATURES.map((k) => [k, k === "deal" && p.features?.deal === undefined ? p.features?.lead_transfer === true : p.features?.[k] === true])) as Features,
+        // Данные в Claude (mcp_data) до migration-human-media-mcp.sql — как ИИ-ассистент: только Pro.
+        features: Object.fromEntries(
+          FEATURES.map((k) => {
+            const same = k === "deal" ? "lead_transfer" : k === "mcp_data" ? "assistant" : k;
+            return [k, p.features?.[p.features?.[k] === undefined ? same : k] === true];
+          })
+        ) as Features,
         sort_order: Number(p.sort_order) || 0,
       }));
     }
@@ -79,4 +86,5 @@ export const FEATURE_LABEL: Record<Feature, string> = {
   lead_transfer: "Менеджеры и передача заявок",
   assistant: "ИИ-ассистент",
   deal: "Блок сделки",
+  mcp_data: "Заявки, чаты и статистика в Claude",
 };

@@ -29,7 +29,8 @@ function TelegramIcon({ className }: { className?: string }) {
 type Phase = "idle" | "starting" | "waiting" | "done" | "expired" | "error";
 
 /** plan — тариф, выбранный при регистрации: пробный период пойдёт на нём (при входе не нужен). */
-export function TelegramAuthButton({ label, plan }: { label: string; plan?: string }) {
+/** returnTo — внутренняя страница, с которой отправили на вход (например, /connect). */
+export function TelegramAuthButton({ label, plan, returnTo }: { label: string; plan?: string; returnTo?: string | null }) {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>("idle");
   const [link, setLink] = useState("");
@@ -51,13 +52,14 @@ export function TelegramAuthButton({ label, plan }: { label: string; plan?: stri
       setPhase("done");
       const { next, company } = json.data;
       // Компания с поддоменом — на свой адрес, остальные остаются на dexa.uz.
-      goToWorkspace(next, router, company, true);
+      // Кабинет пробного периода и панель владельца платформы важнее страницы, с которой пришли.
+      goToWorkspace(returnTo && next !== "/cabinet" && next !== "/platform" ? returnTo : next, router, company, true);
     } catch (e: any) {
       finishing.current = false;
       setError(t(e?.message || "Ссылка устарела. Попробуйте ещё раз."));
       setPhase("expired");
     }
-  }, [router]);
+  }, [router, returnTo]);
 
   const check = useCallback(async () => {
     if (!nonceRef.current || finishing.current) return;

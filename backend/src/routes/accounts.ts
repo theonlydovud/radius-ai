@@ -1,3 +1,4 @@
+import { deleteAccountMedia } from "../lib/media";
 import { createAdminClient } from "../lib/supabase/server";
 import { connectInstagramAccount } from "../lib/instagram";
 import { handOverKnowledgeBeforeDelete, validateKnowledgeSource } from "../lib/agents";
@@ -110,6 +111,7 @@ export async function DELETE(req: Request, ctx: RouteContext) {
   await handOverKnowledgeBeforeDelete(supabase, id);
 
   const { error } = await supabase.from("accounts").delete().eq("id", id);
+  if (!error && id) await deleteAccountMedia([id]);
   if (error) return Response.json({ error: error.message }, { status: 500 });
   invalidateAccountCache();
   return Response.json({ ok: true });

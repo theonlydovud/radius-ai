@@ -1,15 +1,14 @@
 import { createAdminClient } from "../lib/supabase/server";
-import { invalidateAuthCache } from "../lib/auth";
+import { effectiveSettings, invalidateAuthCache } from "../lib/auth";
+import { closedError } from "../lib/switches";
 import { applyTemplate, normalizeSettings, STAGE_KEYS, TEMPLATES, type Template } from "../lib/company-settings";
 import { companyAiStatus } from "../lib/ai-key";
 import type { RouteContext } from "../index";
-import { createHash, randomBytes } from "node:crypto";
-import { frontendUrl } from "../lib/urls";
 
 /**
  * Настройки компании (только руководитель):
  *   GET /api/settings/company → { settings, deal_available, deadlines_available }
- *   PUT /api/settings/company { template?, stages?, lost_reasons?, terms?, modules?, partners?, deal?, deadlines?, work? }
+ *   PUT /api/settings/company { template?, stages?, lost_reasons?, terms?, modules?, partners?, deal?, deadlines?, work?, pause? }
  *
  * template — применить шаблон бизнеса (этапы, причины, термины, блок сделки берутся из него).
  * stages — только переименовать этапы, которые уже есть (добавлять и удалять — позже, этап 2 ТЗ).
@@ -19,10 +18,7 @@ export async function GET(_req: Request, ctx: RouteContext) {
   const company = ctx.auth!.company;
   // Настройки — прямо из базы, не из кэша сессии: страница настроек должна видеть только что сохранённое.
   const { data: row } = await createAdminClient().from("companies").select("settings").eq("id", company.id).maybeSingle();
-  const settings = row ? normalizeSettings(row.settings) : company.settings;
-  // Ограничения тарифа и команды — как в сессии (auth.ts publicCompany).
-  if (!company.features.deal) settings.deal.enabled = false;
-  if (!company.features.lead_transfer || company.staff_count < 2) settings.modules.deadlines = false;
+  const settings = row ? effectiveSettings(normalizeSettings(row.settings), company) : company.settings;
   // ai: shared — общий ключ Gemini; own — свой ключ компании; broken — свой ключ не расшифровать.
   return Response.json({
     data: {
@@ -30,12 +26,6 @@ export async function GET(_req: Request, ctx: RouteContext) {
       deal_available: company.features.deal,
       deadlines_available: company.features.lead_transfer && company.staff_count >= 2,
       ai: await companyAiStatus(company.id),
-      mcp: {
-        endpoint: frontendUrl("/api/mcp"),
-        // Начало самого ключа (не хеша) — чтобы узнать, какой ключ выдан. Целиком ключ показывается один раз.
-        key_preview: (row?.settings as any)?.mcp?.key_prefix ? `${(row?.settings as any).mcp.key_prefix}••••••••` : (row?.settings as any)?.mcp?.key_hash ? "dexa_mcp_••••••••" : null,
-        enabled: Boolean((row?.settings as any)?.mcp?.key_hash),
-      },
     },
   });
 }
@@ -48,11 +38,15 @@ export async function PUT(req: Request, ctx: RouteContext) {
 
   const { data: row } = await supabase.from("companies").select("settings").eq("id", company.id).maybeSingle();
   let current = normalizeSettings(row?.settings);
+  const { flags } = current;
+  // Владелец платформы временно выключил функцию: в форме она выглядит выключенной, но выбор компании
+  // не трогаем — когда функцию включат, всё будет как раньше.
+  const dealOff = company.off.includes("deal");
 
   if (body.template !== undefined) {
     if (!(TEMPLATES as readonly string[]).includes(body.template)) return bad("Неизвестный шаблон.");
     current = applyTemplate(current, body.template as Template);
-    if (!company.features.deal) current.deal.enabled = false;
+    if (!company.features.deal && !dealOff) current.deal.enabled = false;
   }
 
   // Переименовать можно только существующие этапы.
@@ -67,7 +61,9 @@ export async function PUT(req: Request, ctx: RouteContext) {
     }
   }
 
-  const next = normalizeSettings({
+  // Выключатели функций (flags) здесь не сохраняются: их меняет только владелец платформы (routes/platform.ts).
+  const { flags: _flags, ...next } = normalizeSettings({
+    pause: { ...current.pause, ...(body.pause ?? {}) },
     template: current.template,
     stages,
     lost_reasons: body.lost_reasons ?? current.lost_reasons,
@@ -80,29 +76,14 @@ export async function PUT(req: Request, ctx: RouteContext) {
   });
   if (Array.isArray(body.lost_reasons) && next.lost_reasons.length < 2) return bad("Оставьте хотя бы одну причину, кроме «Другое».");
 
-  if (next.deal.enabled && !company.features.deal) {
-    return bad("Блок сделки доступен в тарифе Business.", { code: "plan_required", feature: "deal" });
+  if (dealOff) next.deal.enabled = current.deal.enabled;
+  if (company.off.includes("lead_transfer")) next.modules.deadlines = current.modules.deadlines;
+  if (!dealOff && next.deal.enabled && !company.features.deal) {
+    return Response.json(closedError(company, "deal"), { status: 403 });
   }
   if (next.modules.deadlines && !current.modules.deadlines) {
-    if (!company.features.lead_transfer) return bad("Контроль сроков доступен в тарифе Business.", { code: "plan_required", feature: "lead_transfer" });
+    if (!company.features.lead_transfer) return Response.json(closedError(company, "lead_transfer"), { status: 403 });
     if (company.staff_count < 2) return bad("Контроль сроков нужен, когда в кабинете 2 и больше сотрудников.");
-  }
-
-  if (body.mcp_action === "generate") {
-    const key = `dexa_mcp_${randomBytes(24).toString("base64url")}`;
-    const keyHash = createHash("sha256").update(key).digest("hex");
-    const settings = { ...(row?.settings ?? {}), mcp: { key_hash: keyHash, key_prefix: key.slice(0, 14), created_at: new Date().toISOString() } };
-    const { error } = await supabase.from("companies").update({ settings }).eq("id", company.id);
-    if (error) return bad("Не удалось создать MCP ключ.");
-    invalidateAuthCache();
-    return Response.json({ data: { mcp: { endpoint: frontendUrl("/api/mcp"), key_preview: `${key.slice(0, 14)}••••••••`, enabled: true, key } } });
-  }
-  if (body.mcp_action === "revoke") {
-    const settings = { ...(row?.settings ?? {}) }; delete (settings as any).mcp;
-    const { error } = await supabase.from("companies").update({ settings }).eq("id", company.id);
-    if (error) return bad("Не удалось отозвать MCP ключ.");
-    invalidateAuthCache();
-    return Response.json({ data: { mcp: { endpoint: frontendUrl("/api/mcp"), key_preview: null, enabled: false } } });
   }
 
   // Остальное в settings (например, свой ключ Gemini — ai) не трогаем.
@@ -113,6 +94,6 @@ export async function PUT(req: Request, ctx: RouteContext) {
   }
   invalidateAuthCache();
   return Response.json({
-    data: { settings: next, deal_available: company.features.deal, deadlines_available: company.features.lead_transfer && company.staff_count >= 2 },
+    data: { settings: effectiveSettings({ ...next, flags }, company), deal_available: company.features.deal, deadlines_available: company.features.lead_transfer && company.staff_count >= 2 },
   });
 }

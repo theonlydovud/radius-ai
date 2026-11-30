@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Lock } from "lucide-react";
-import { useCurrentUser, type Feature } from "@/components/current-user";
+import { isSwitchedOff, useCurrentUser, type Feature } from "@/components/current-user";
 import { t, locale } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -45,9 +45,10 @@ const FEATURE_TITLE: Record<Feature, string> = {
   lead_transfer: "Менеджеры и передача заявок",
   assistant: "ИИ-ассистент",
   deal: "Блок сделки",
+  mcp_data: "Заявки, чаты и статистика в Claude",
 };
 
-/** Заглушка вместо страницы, закрытой тарифом (сервер её данные тоже не отдаёт). */
+/** Заглушка вместо страницы, закрытой тарифом или владельцем платформы (сервер её данные тоже не отдаёт). */
 export function PlanLocked({ feature }: { feature: Feature }) {
   const { company } = useCurrentUser();
   return (
@@ -57,11 +58,15 @@ export function PlanLocked({ feature }: { feature: Feature }) {
       </span>
       <h2 className="mt-4 text-lg font-semibold text-slate-900">{t(FEATURE_TITLE[feature])}</h2>
       <p className="mt-2 text-sm text-slate-500">
-        {t("Недоступно на тарифе {0}. Перейдите на тариф выше — функция откроется сразу.", company.plan?.name ?? "")}
+        {isSwitchedOff(company, feature)
+          ? t("Функция сейчас отключена администрацией DexaAI.")
+          : t("Недоступно на тарифе {0}. Перейдите на тариф выше — функция откроется сразу.", company.plan?.name ?? "")}
       </p>
-      <Link href="/cabinet" className="mt-5 inline-flex h-10 items-center rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand/90">
-        {t("Сменить тариф")}
-      </Link>
+      {!isSwitchedOff(company, feature) && (
+        <Link href="/cabinet" className="mt-5 inline-flex h-10 items-center rounded-lg bg-brand px-4 text-sm font-semibold text-white hover:bg-brand/90">
+          {t("Сменить тариф")}
+        </Link>
+      )}
     </div>
   );
 }

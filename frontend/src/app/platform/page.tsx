@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { goToWorkspace } from "@/lib/workspace";
@@ -36,7 +37,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * Панель владельца платформы DexaAI: сводка, все компании с действиями (заморозить, забанить,
- * тариф, продлить, сообщения, удалить) и журнал безопасности (джейлбрейк, запрещённые темы,
+ * тариф, продлить, сообщения, удалить), выключатели функций (у всех и у одной компании) и журнал безопасности (джейлбрейк, запрещённые темы,
  * блокировки Gemini, всплески трафика). Видит только владелец платформы — остальным API отвечает 404.
  */
 
@@ -54,6 +55,10 @@ type Company = {
   blocked_reason: string | null;
   trial_ends_at: string | null;
   subdomain: string | null;
+  /** Выключено у этой компании (без общих выключателей). */
+  off: string[];
+  /** Что есть в тарифе компании (до выключателей). */
+  plan_features: Record<string, boolean>;
   security: { open: number; high: number };
   instagram: { name: string; status: string }[];
   users: { id: string; name: string; role: string; login: string | null }[];
@@ -127,10 +132,12 @@ export default function PlatformPage() {
 function PlatformPanel() {
   const router = useRouter();
   const params = useSearchParams();
-  const [tab, setTab] = useState(params.get("tab") === "security" ? "security" : params.get("tab") === "companies" ? "companies" : "overview");
+  const [tab, setTab] = useState(params.get("tab") === "security" ? "security" : params.get("tab") === "companies" ? "companies" : params.get("tab") === "features" ? "features" : "overview");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [rows, setRows] = useState<Company[] | null>(null);
   const [events, setEvents] = useState<SecurityEvent[] | null>(null);
+  // Функции, выключенные у всех компаний сразу.
+  const [off, setOff] = useState<string[] | null>(null);
   const [eventsNote, setEventsNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -139,7 +146,13 @@ function PlatformPanel() {
 
   const load = useCallback(async () => {
     try {
-      const [o, c, s] = await Promise.all([api("/api/platform/overview"), api("/api/platform/companies"), api("/api/platform/security")]);
+      const [o, c, s, f] = await Promise.all([
+        api("/api/platform/overview"),
+        api("/api/platform/companies"),
+        api("/api/platform/security"),
+        api("/api/platform/features"),
+      ]);
+      setOff(f.data.off);
       setOverview(o.data);
       setRows(c.data ?? []);
       setEvents(s.data ?? []);
@@ -162,6 +175,33 @@ function PlatformPanel() {
       goToWorkspace(j.data.next, router, j.data.company, true);
     } catch (e: any) {
       setError(e?.message ?? "Не удалось войти.");
+      setBusy(null);
+    }
+  }
+
+  async function setForAll(f: Feature, on: boolean) {
+    if (!on && !window.confirm(`Выключить «${f.name}» у ВСЕХ компаний? Она сразу перестанет работать. Включить обратно можно здесь же.`)) return;
+    setBusy(f.key);
+    setError("");
+    try {
+      const j = await api("/api/platform/features", { key: f.key, on });
+      setOff(j.data.off);
+    } catch (e: any) {
+      setError(e?.message ?? "Не получилось.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function setForCompany(row: Company, key: string, on: boolean) {
+    setBusy(row.id);
+    setError("");
+    try {
+      await api("/api/platform/action", { company_id: row.id, action: "switch", key, on });
+      await load();
+    } catch (e: any) {
+      setError(e?.message ?? "Не получилось.");
+    } finally {
       setBusy(null);
     }
   }
@@ -204,6 +244,7 @@ function PlatformPanel() {
           <TabsList>
             <TabsTrigger value="overview">Обзор</TabsTrigger>
             <TabsTrigger value="companies">Компании{rows ? ` · ${rows.length}` : ""}</TabsTrigger>
+            <TabsTrigger value="features">Функции{off?.length ? ` · выкл. ${off.length}` : ""}</TabsTrigger>
             <TabsTrigger value="security" className="gap-1.5">
               Безопасность
               {!!overview?.security_open.total && (
@@ -227,7 +268,47 @@ function PlatformPanel() {
             ) : (
               <div className="space-y-3">
                 {filtered.map((c) => (
-                  <CompanyCard key={c.id} c={c} busy={busy === c.id} onEnter={(userId) => enter(c, userId)} onAction={(kind) => setDialog({ kind, company: c })} onSecurity={() => { setTab("security"); }} />
+                  <CompanyCard key={c.id} c={c} busy={busy === c.id} onEnter={(userId) => enter(c, userId)} onAction={(kind) => setDialog({ kind, company: c })} onSecurity={() => { setTab("security"); }} offForAll={off ?? []} onSwitch={(key, on) => setForCompany(c, key, on)} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "features" && (
+          <div className="mt-5">
+            <p className="mb-4 max-w-3xl text-sm text-slate-500">
+              Здесь функция выключается или включается у <b>всех</b> компаний сразу. Чтобы выключить её только у одной, откройте вкладку «Компании» и нажмите на
+              функцию в карточке. Данные и настройки компаний не удаляются: включите функцию — всё будет как раньше.
+            </p>
+            {!off || !rows ? (
+              <Loading />
+            ) : (
+              <div className="max-w-3xl space-y-5">
+                {FEATURE_GROUPS.map((g) => (
+                  <section key={g.title}>
+                    <h2 className="mb-2 text-sm font-semibold text-slate-900">{g.title}</h2>
+                    {g.hint && <p className="mb-2 text-xs text-slate-400">{g.hint}</p>}
+                    <Card className="divide-y divide-slate-100">
+                      {g.items.map((f) => {
+                        const on = !off.includes(f.key);
+                        const own = rows.filter((c) => c.off.includes(f.key)).map((c) => c.name);
+                        return (
+                          <div key={f.key} className="flex items-center justify-between gap-4 p-4">
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-slate-900">
+                                {f.name}
+                                {!on && <span className="ml-2 rounded-md bg-red-50 px-1.5 py-0.5 text-[11px] font-semibold text-red-700 dark:bg-red-500/10 dark:text-red-300">выключено у всех</span>}
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500">{f.off}</p>
+                              {own.length > 0 && <p className="mt-0.5 text-xs text-amber-600">Выключено отдельно: {own.join(", ")}</p>}
+                            </div>
+                            <Switch checked={on} disabled={busy !== null} onCheckedChange={(v) => setForAll(f, v)} aria-label={f.name} />
+                          </div>
+                        );
+                      })}
+                    </Card>
+                  </section>
                 ))}
               </div>
             )}
@@ -350,7 +431,7 @@ function OverviewTab({ overview: o, onOpen }: { overview: Overview | null; onOpe
   );
 }
 
-function CompanyCard({ c, busy, onEnter, onAction, onSecurity }: { c: Company; busy: boolean; onEnter: (userId?: string) => void; onAction: (k: ActionKind) => void; onSecurity: () => void }) {
+function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwitch }: { c: Company; busy: boolean; offForAll: string[]; onSwitch: (key: string, on: boolean) => void; onEnter: (userId?: string) => void; onAction: (k: ActionKind) => void; onSecurity: () => void }) {
   const pct = c.usage.messages_limit ? Math.min(100, Math.round((c.usage.messages_used / c.usage.messages_limit) * 100)) : null;
   return (
     <Card className={cn("p-4", c.blocked === "banned" ? "border-red-300 bg-red-50/40 dark:bg-red-500/5" : c.blocked === "frozen" ? "border-sky-300 bg-sky-50/40 dark:bg-sky-500/5" : c.current && "border-brand ring-1 ring-brand")}>
@@ -408,6 +489,29 @@ function CompanyCard({ c, busy, onEnter, onAction, onSecurity }: { c: Company; b
             {c.subdomain && <span>{c.subdomain}.dexa.uz</span>}
             <span>с {date(c.created_at)}</span>
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <span className="text-[11px] text-slate-400">Функции:</span>
+            {FEATURE_GROUPS.flatMap((g) => g.items).map((f) => {
+              const forAll = offForAll.includes(f.key);
+              const noPlan = c.plan_features[f.key] === false;
+              const ownOff = c.off.includes(f.key);
+              const on = !forAll && !noPlan && !ownOff;
+              return (
+                <button
+                  key={f.key}
+                  type="button"
+                  disabled={busy || forAll || noPlan}
+                  aria-pressed={on}
+                  title={noPlan ? "Нет в тарифе компании" : forAll ? "Выключено у всех — включите на вкладке «Функции»" : ownOff ? "Выключено. Нажмите, чтобы включить" : "Включено. Нажмите, чтобы выключить"}
+                  onClick={() => onSwitch(f.key, ownOff)}
+                  className={cn("rounded-md border px-1.5 py-0.5 text-[11px] disabled:opacity-50", on ? "border-brand bg-brand-soft text-brand" : noPlan ? "border-dashed border-slate-200 text-slate-400" : "border-red-200 bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300")}
+                >
+                  {on ? "✓ " : noPlan ? "" : "✕ "}
+                  {f.name}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="flex flex-wrap gap-1.5 lg:max-w-[22rem] lg:justify-end">
           <Button size="sm" onClick={() => onEnter()} disabled={busy}>
@@ -442,6 +546,33 @@ function CompanyCard({ c, busy, onEnter, onAction, onSecurity }: { c: Company; b
     </Card>
   );
 }
+
+/** Выключатели функций; ключи — lib/switches.ts на сервере. off — что будет, если выключить. */
+type Feature = { key: string; name: string; off: string };
+const FEATURE_GROUPS: { title: string; hint?: string; items: Feature[] }[] = [
+  {
+    title: "Бот и Claude",
+    items: [
+      { key: "human_pause", name: "Мягкая пауза", off: "Бот не заметит ответ человека из Instagram. Ответ из CRM перехватит диалог до «Вернуть ИИ»." },
+      { key: "media", name: "Голос и картинки", off: "Бот читает только текст. Сообщения без текста он пропускает." },
+      { key: "learning", name: "Обучение", off: "Раздел скрыт, ночного разбора нет. Предложения сохраняются." },
+      { key: "mcp", name: "Claude", off: "Подключить Claude нельзя, уже подключённые приложения не работают." },
+    ],
+  },
+  {
+    title: "Функции тарифов",
+    hint: "Выключатель только закрывает функцию. Если её нет в тарифе компании, он её не откроет.",
+    items: [
+      { key: "chat_history", name: "История чатов", off: "Нет раздела, перехвата диалога и ответов клиентам из CRM." },
+      { key: "assistant", name: "ИИ-ассистент", off: "Раздел «ИИ ассистент» скрыт." },
+      { key: "stats", name: "Статистика", off: "Статистика скрыта у руководителя и менеджеров." },
+      { key: "manual_leads", name: "Ручные заявки", off: "Заявки создаёт только бот." },
+      { key: "lead_transfer", name: "Менеджеры и передача", off: "Нельзя менять ответственного и список менеджеров, контроль сроков не работает." },
+      { key: "deal", name: "Блок сделки", off: "В карточке заявки нет сумм и ставок. Сохранённые данные остаются." },
+      { key: "mcp_data", name: "Данные в Claude", off: "В Claude доступны только настройки бота: без заявок, чатов и статистики." },
+    ],
+  },
+];
 
 const PLANS = [
   { code: "start", name: "Start" },

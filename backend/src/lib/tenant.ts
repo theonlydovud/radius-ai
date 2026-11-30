@@ -38,11 +38,11 @@ export async function ownsManager(companyId: string, managerId: unknown) {
   return Boolean(data);
 }
 
-/** Строка знаний/правил принадлежит компании — через аккаунт. */
-export async function ownsAccountRow(companyId: string, table: "knowledge" | "system_rules", id: unknown) {
-  if (typeof id !== "string" || !id) return false;
+/** Аккаунт, которому принадлежит строка знаний или правил; null — нет такой или она чужой компании. */
+export async function accountOfRow(companyId: string, table: "knowledge" | "system_rules", id: unknown): Promise<string | null> {
+  if (typeof id !== "string" || !id) return null;
   const { data } = await createAdminClient().from(table).select("account_id").eq("id", id).maybeSingle();
-  return data ? ownsAccount(companyId, data.account_id) : false;
+  return data && (await ownsAccount(companyId, data.account_id)) ? data.account_id : null;
 }
 
 // ---------------------------------------------------------------------

@@ -1,6 +1,7 @@
 import { createAdminClient } from "./supabase/server";
 import { retryInstagramReply } from "./instagram";
 import { serverless } from "./background";
+import { aiSilent } from "./pause";
 
 /**
  * Страховка от молчания бота. Ответ может потеряться: функция упала во время паузы
@@ -37,7 +38,7 @@ export async function recoverMissedReplies() {
 
   const { data: sessions } = await supabase
     .from("chat_sessions")
-    .select("id, client_id, status, accounts(id, platform, access_token)")
+    .select("*, accounts(id, platform, access_token)") // «*» — до миграции колонки pause_until нет
     .in("id", missed.map(([id]) => id))
     .eq("status", "ai_active");
 
@@ -45,6 +46,8 @@ export async function recoverMissedReplies() {
   for (const session of (sessions ?? []) as any[]) {
     const account = session.accounts;
     if (!account?.access_token || account.platform !== "instagram") continue;
+    // Идёт мягкая пауза или только что закончилась: сразу после неё отвечает lib/pause-end.ts.
+    if (aiSilent(session) || (session.pause_until && now - Date.parse(session.pause_until) < MIN_AGE_MS)) continue;
     console.log(`[recovery] сообщение клиента без ответа, отвечаю (session ${session.id.slice(0, 8)})`);
     tasks.push(retryInstagramReply(account, session.client_id, session.id, RETRY_GAP_MS).catch((e) => console.error(`[recovery] ${e?.message ?? e}`)));
   }

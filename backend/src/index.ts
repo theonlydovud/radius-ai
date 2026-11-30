@@ -5,9 +5,12 @@ import { frontendUrl } from "./lib/urls";
 import { refreshInstagramTokens } from "./lib/instagram";
 import { startReplyRecovery } from "./lib/reply-recovery";
 import { startReminders } from "./lib/reminders";
+import { schedulePauseEnds } from "./lib/pause-end";
+import { isLearningTime, nightStart, runLearning } from "./lib/learning";
 import { ensureLeadsBotWebhook } from "./lib/lead-notify";
 import { sessionUser, type AuthUser } from "./lib/auth";
-import { FEATURE_LABEL, type Feature } from "./lib/plans";
+import type { Feature } from "./lib/plans";
+import { closedError } from "./lib/switches";
 
 import * as accounts from "./routes/accounts";
 import * as assistant from "./routes/assistant";
@@ -42,6 +45,9 @@ import * as settingsLeadNotifications from "./routes/settings-lead-notifications
 import * as webhooksInstagram from "./routes/webhooks-instagram";
 import * as webhooksInstagramAccount from "./routes/webhooks-instagram-account";
 import * as mcp from "./routes/mcp";
+import * as mcpOauth from "./routes/mcp-oauth";
+import * as learning from "./routes/learning";
+import * as aiVersions from "./routes/ai-versions";
 
 /**
  * Backend DexaAI (деплой на Render). Хендлеры в routes/* — в формате Route Handlers:
@@ -78,6 +84,7 @@ const PUBLIC_PATHS = new Set([
   "/api/platform/overview",
   "/api/platform/action",
   "/api/platform/security",
+  "/api/platform/features",
   "/api/auth/me",
   "/api/auth/login",
   "/api/auth/select",
@@ -89,8 +96,6 @@ const PUBLIC_PATHS = new Set([
   "/api/telegram/dexa-bot",
   // Планировщик Supabase; ключ проверяет сам маршрут (CRON_SECRET).
   "/api/cron/tick",
-  // MCP (Claude): вход по ключу компании в заголовке Authorization, проверяет сам маршрут.
-  "/api/mcp",
   "/api/signup/start",
   "/api/signup/status",
   "/api/signup/complete",
@@ -101,7 +106,7 @@ const PUBLIC_PREFIXES = ["/api/webhooks/"];
 function leadsAllowed(method: string, path: string) {
   if (method === "GET" && (path === "/api/leads" || path === "/api/leads/stats" || path === "/api/messages")) return true;
   // Ответить клиенту из чата заявки (только в своих диалогах — проверяет routes/messages.ts).
-  if (method === "POST" && path === "/api/messages") return true;
+  if (method === "POST" && (path === "/api/messages" || path === "/api/messages/resume")) return true;
   if (method === "POST" && path === "/api/leads") return true;
   return method === "PATCH" && /^\/api\/leads\/[^/]+$/.test(path) && path !== "/api/leads/stats";
 }
@@ -142,13 +147,13 @@ app.use("/api/*", async (c, next) => {
   if (user.company.status === "active" && path.startsWith("/api/cabinet")) {
     return c.json({ error: "Кабинет нужен только на пробном периоде.", code: "forbidden" }, 403);
   }
-  // Бот заявок с Telegram-группой — отдельная услуга (пока только у Radius).
+  // Бот заявок с Telegram-группой — отдельная услуга.
   if (path.startsWith("/api/settings/lead-notifications") && !user.company.telegram_leads) {
     return c.json({ error: "Уведомления о заявках в Telegram подключаются отдельно.", code: "not_available" }, 403);
   }
   const feature = featureFor(c.req.method, path);
   if (feature && !user.company.features[feature]) {
-    return c.json({ error: `«${FEATURE_LABEL[feature]}» нет в тарифе ${user.company.plan?.name ?? ""}.`, code: "plan_required", feature }, 403);
+    return c.json(closedError(user.company, feature), 403);
   }
   if (!allowed(user.role, c.req.method, path)) {
     return c.json({ error: "Это доступно только руководителю.", code: "forbidden" }, 403);
@@ -193,6 +198,11 @@ mount("/api/leads/stats", leadsStats);
 mount("/api/managers", managers);
 mount("/api/leads/:id", leadsId);
 mount("/api/messages", messages);
+mount("/api/messages/resume", messages.resume);
+mount("/api/learning", learning);
+mount("/api/ai-versions", aiVersions);
+mount("/api/mcp-connect", mcpOauth.connect);
+mount("/api/mcp-connections", mcpOauth.connections);
 mount("/api/plans", plans);
 mount("/api/platform/companies", platform.companies);
 mount("/api/platform/enter", platform.enter);
@@ -200,6 +210,7 @@ mount("/api/platform/exit", platform.exit);
 mount("/api/platform/overview", platform.overview);
 mount("/api/platform/action", platform.action);
 mount("/api/platform/security", platform.security);
+mount("/api/platform/features", platform.features);
 mount("/api/settings/company", companySettings);
 mount("/api/profile/telegram", profileTelegram);
 mount("/api/rules", rules);
@@ -211,7 +222,14 @@ mount("/api/settings/lead-notifications", settingsLeadNotifications);
 mount("/api/telegram/leads-bot", telegramLeadsBot);
 mount("/api/webhooks/instagram", webhooksInstagram);
 mount("/api/webhooks/instagram/:accountId", webhooksInstagramAccount);
-mount("/api/mcp", mcp);
+// MCP-сервер для Claude — https://api.dexa.uz/mcp. Вне /api: вход не по кукам, а по OAuth-токену.
+// Метаданные — и по адресу с путём (RFC 9728), и по общему: Claude пробует оба.
+mount("/mcp", mcp);
+mount("/.well-known/oauth-protected-resource/mcp", mcpOauth.protectedResource);
+mount("/.well-known/oauth-protected-resource", mcpOauth.protectedResource);
+mount("/.well-known/oauth-authorization-server", mcpOauth.authorizationServer);
+mount("/oauth/register", mcpOauth.register);
+mount("/oauth/token", mcpOauth.tokenEndpoint);
 
 app.get("/", (c) => c.json({ ok: true, service: "dexa-ai-backend" }));
 app.notFound((c) => c.json({ error: "Not found" }, 404));
@@ -237,6 +255,12 @@ serve({ fetch: app.fetch, port }, () => {
   setInterval(refreshIg, 24 * 60 * 60 * 1000).unref();
 
   startReplyRecovery();
+  // То, что на Vercel делает /api/cron/tick: концы мягких пауз и ночной разбор для «Обучения».
+  setInterval(() => {
+    const now = new Date();
+    schedulePauseEnds().catch((e) => console.error("[pause-end]", e?.message ?? e));
+    if (isLearningTime(now)) runLearning(nightStart(now)).catch((e) => console.error("[learning]", e?.message ?? e));
+  }, 60_000).unref();
   // Напоминания логистам по заявкам (рабочее время компании).
   startReminders();
 

@@ -1,45 +1,27 @@
 "use client";
 
 import { isGenericLead, LeadRequest } from "@/components/lead-request";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Bot, Loader2, MapPin, Package, Phone, Send, Weight, X } from "lucide-react";
 import { cn, dayKey, formatDay, formatTime } from "@/lib/utils";
-import type { Lead, Message } from "@/types";
+import type { Lead } from "@/types";
+import { useChat, useStickToBottom } from "@/lib/live-chat";
+import { humanSource, MessageBody, PauseBar } from "@/components/chat-parts";
 import { t } from "@/lib/i18n";
 
 /** Переписка ИИ с клиентом по заявке — выезжает справа (на телефоне — на весь экран). */
 export function LeadChatSheet({ lead, onClose }: { lead: Lead | null; onClose: () => void }) {
-  const [messages, setMessages] = useState<Message[] | null>(null);
+  const { messages, session, error: loadError, refresh } = useChat(lead?.session_id);
+  const { boxRef, contentRef } = useStickToBottom(lead?.session_id, messages !== null && messages.length > 0);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!lead) return;
-    let cancelled = false;
-    setMessages(null);
     setError("");
-    if (!lead.session_id) {
-      setMessages([]);
-      return;
-    }
-    fetch(`/api/messages?session_id=${lead.session_id}`, { cache: "no-store" })
-      .then(async (res) => {
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.error);
-        if (!cancelled) setMessages(json.data ?? []);
-      })
-      .catch((e) => !cancelled && setError(e?.message || t("Не удалось загрузить переписку.")));
-    return () => {
-      cancelled = true;
-    };
-  }, [lead]);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [messages]);
+    setDraft("");
+  }, [lead?.id]);
 
   const d = lead?.collected_data;
 
@@ -56,9 +38,8 @@ export function LeadChatSheet({ lead, onClose }: { lead: Lead | null; onClose: (
       const json = await res.json();
       if (!res.ok) throw new Error(json.error);
       setDraft("");
-      const refresh = await fetch(`/api/messages?session_id=${lead.session_id}`, { cache: "no-store" });
-      const list = await refresh.json();
-      setMessages(list.data ?? []);
+      // Сообщение уже ушло: если обновить переписку не вышло, это не ошибка отправки.
+      await refresh().catch(() => {});
     } catch (e: any) {
       setError(e?.message || t("Не удалось отправить ответ."));
     } finally {
@@ -108,9 +89,10 @@ export function LeadChatSheet({ lead, onClose }: { lead: Lead | null; onClose: (
                 </div>
               </div>
 
-              <div className="thin-scroll flex-1 overflow-y-auto bg-slate-50/60 p-4">
-                {error ? (
-                  <p className="text-sm text-red-600">{error}</p>
+              <PauseBar session={session} onResumed={() => void refresh().catch(() => {})} />
+              <div ref={boxRef} className="thin-scroll flex-1 overflow-y-auto bg-slate-50/60 p-4">
+                {loadError ? (
+                  <p className="text-sm text-red-600">{loadError}</p>
                 ) : !messages ? (
                   <div className="flex justify-center py-10">
                     <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
@@ -118,7 +100,7 @@ export function LeadChatSheet({ lead, onClose }: { lead: Lead | null; onClose: (
                 ) : messages.length === 0 ? (
                   <p className="text-center text-sm text-slate-400">{t("Сообщений нет.")}</p>
                 ) : (
-                  <div className="space-y-2">
+                  <div ref={contentRef} className="space-y-2">
                     {messages.map((m, i) => {
                       const newDay = i === 0 || dayKey(m.created_at) !== dayKey(messages[i - 1].created_at);
                       const mine = m.sender !== "user";
@@ -137,14 +119,16 @@ export function LeadChatSheet({ lead, onClose }: { lead: Lead | null; onClose: (
                                   <Bot className="h-3 w-3" /> DexaAI
                                 </p>
                               )}
-                              <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                              {m.sender === "manager" && m.source && (
+                                <p className="mb-0.5 text-[10px] font-medium text-white/70">{humanSource({ paused_by: m.source, paused_name: m.author })}</p>
+                              )}
+                              <MessageBody message={m} />
                               <p className={cn("mt-1 text-right text-[10px]", mine ? "text-white/60" : "text-slate-400")}>{formatTime(m.created_at)}</p>
                             </div>
                           </div>
                         </div>
                       );
                     })}
-                    <div ref={bottomRef} />
                   </div>
                 )}
               </div>

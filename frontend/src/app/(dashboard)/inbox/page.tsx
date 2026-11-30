@@ -7,7 +7,9 @@ import { useAccountId } from "@/components/account-switcher";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn, dayKey, formatDate, formatDay, formatTime } from "@/lib/utils";
-import type { ChatSession, Message, SessionStatus } from "@/types";
+import type { ChatSession, SessionStatus } from "@/types";
+import { humanSource, MessageBody, PauseBar, PauseCountdown } from "@/components/chat-parts";
+import { useChat, useChatList, usePauseLeft, useStickToBottom } from "@/lib/live-chat";
 import { t } from "@/lib/i18n";
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
@@ -22,56 +24,58 @@ const STATUS_VARIANT: Record<SessionStatus, "accent" | "warning" | "secondary"> 
   closed: "secondary",
 };
 
+/** Метка чата в списке: мягкая пауза с отсчётом или статус. */
+function ChatBadge({ chat }: { chat: ChatSession }) {
+  const paused = usePauseLeft(chat) > 0;
+  return (
+    <Badge variant={paused ? "warning" : STATUS_VARIANT[chat.status]} className="mt-1.5">
+      <PauseCountdown session={chat}>{STATUS_LABEL[chat.status]}</PauseCountdown>
+    </Badge>
+  );
+}
+
 export default function InboxPage() {
-  const [sessions, setSessions] = useState<ChatSession[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [loadingSessions, setLoadingSessions] = useState(true);
-  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const [takeoverError, setTakeoverError] = useState("");
   // Телефон: показываем либо список диалогов, либо открытую переписку.
   const [mobileChat, setMobileChat] = useState(false);
 
-  // Диалоги выбранного Instagram-аккаунта (переключатель внизу меню).
-  const accountId = useAccountId();
+  // Диалоги выбранного Instagram-аккаунта (переключатель внизу меню), новые сообщения сверху.
+  const { sessions, loading: loadingSessions, error: listError, merge } = useChatList(useAccountId());
 
+  // Открытый чат не меняется, когда другой поднимается наверх. Пока ничего не выбрано, открываем первый и запоминаем его.
+  const active = sessions.find((s) => s.id === pickedId);
+  const firstId = sessions[0]?.id ?? null;
   useEffect(() => {
-    if (accountId === undefined) return;
-    (async () => {
-      setLoadingSessions(true);
-      const res = await fetch(`/api/sessions${accountId ? `?account=${accountId}` : ""}`, { cache: "no-store" });
-      const data = await res.json();
-      const list: ChatSession[] = data.data ?? [];
-      setSessions(list);
-      setActiveId(list[0]?.id ?? null);
-      setLoadingSessions(false);
-    })();
-  }, [accountId]);
+    if (!active && !loadingSessions) setPickedId(firstId);
+  }, [active, loadingSessions, firstId]);
+  const activeId = active?.id ?? null;
 
+  const { messages, session, error: chatError, refresh } = useChat(activeId);
+  const { boxRef, contentRef } = useStickToBottom(activeId, messages !== null);
+
+  // Переписка обновилась раньше списка — метка в списке меняется вместе с полосой в чате.
   useEffect(() => {
-    if (!activeId) return;
-    (async () => {
-      setLoadingMessages(true);
-      const res = await fetch(`/api/messages?session_id=${activeId}`, { cache: "no-store" });
-      const data = await res.json();
-      setMessages(data.data ?? []);
-      setLoadingMessages(false);
-    })();
-  }, [activeId]);
+    if (session) merge([session]);
+  }, [session, merge]);
+  useEffect(() => setTakeoverError(""), [activeId]);
 
-  async function handleTakeover(session: ChatSession) {
-    const nextStatus: SessionStatus =
-      session.status === "manager_takeover" ? "ai_active" : "manager_takeover";
-    await fetch(`/api/sessions/${session.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    setSessions((prev) =>
-      prev.map((s) => (s.id === session.id ? { ...s, status: nextStatus } : s))
-    );
+  async function handleTakeover(chat: ChatSession) {
+    setTakeoverError("");
+    try {
+      const res = await fetch(`/api/sessions/${chat.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "manager_takeover" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error);
+      merge([json.data]);
+      await refresh().catch(() => {});
+    } catch (e: any) {
+      setTakeoverError(e?.message || t("Не удалось перехватить диалог."));
+    }
   }
-
-  const active = sessions.find((s) => s.id === activeId);
 
   return (
     <div>
@@ -91,6 +95,8 @@ export default function InboxPage() {
           <div className="thin-scroll flex-1 overflow-y-auto">
             {loadingSessions ? (
               <p className="p-5 text-sm text-slate-400">{t("Загрузка...")}</p>
+            ) : listError ? (
+              <p className="p-5 text-sm text-red-600">{listError}</p>
             ) : sessions.length === 0 ? (
               <div className="flex flex-col items-center gap-2 p-10 text-center">
                 <InboxIcon className="h-5 w-5 text-slate-300" />
@@ -101,7 +107,7 @@ export default function InboxPage() {
                 <button
                   key={s.id}
                   onClick={() => {
-                    setActiveId(s.id);
+                    setPickedId(s.id);
                     setMobileChat(true);
                   }}
                   className={cn(
@@ -120,10 +126,8 @@ export default function InboxPage() {
                     <div className="flex items-center justify-between gap-2">
                       <p className="truncate text-sm font-medium text-slate-800">{s.client_name}</p>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-400">{formatDate(s.created_at)}</p>
-                    <Badge variant={STATUS_VARIANT[s.status]} className="mt-1.5">
-                      {STATUS_LABEL[s.status]}
-                    </Badge>
+                    <p className="mt-0.5 text-xs text-slate-400">{formatDate(s.last_message_at ?? s.created_at)}</p>
+                    <ChatBadge chat={s} />
                   </div>
                 </button>
               ))
@@ -160,21 +164,23 @@ export default function InboxPage() {
                   </p>
                   </div>
                 </div>
-                <Button
-                  size="sm"
-                  variant={active.status === "manager_takeover" ? "secondary" : "outline"}
-                  onClick={() => handleTakeover(active)}
-                >
-                  <UserCog className="h-3.5 w-3.5" />
-                  {active.status === "manager_takeover" ? t("Вернуть ИИ") : t("Перехватить диалог")}
-                </Button>
+                {active.status !== "manager_takeover" && (
+                  <Button size="sm" variant="outline" onClick={() => handleTakeover(active)}>
+                    <UserCog className="h-3.5 w-3.5" />
+                    {t("Перехватить диалог")}
+                  </Button>
+                )}
               </div>
+              <PauseBar key={active.id} session={session} onResumed={() => void refresh().catch(() => {})} />
+              {takeoverError && <p className="px-4 py-2 text-xs text-red-600">{takeoverError}</p>}
 
-              <div className="thin-scroll flex-1 overflow-y-auto p-3 sm:p-5">
-                {loadingMessages ? (
+              <div ref={boxRef} className="thin-scroll flex-1 overflow-y-auto p-3 sm:p-5">
+                {chatError ? (
+                  <p className="text-sm text-red-600">{chatError}</p>
+                ) : !messages ? (
                   <p className="text-sm text-slate-400">{t("Загрузка сообщений...")}</p>
                 ) : (
-                  <div className="flex flex-col gap-3">
+                  <div ref={contentRef} className="flex flex-col gap-3">
                     {messages.map((m, i) => {
                       const mine = m.sender !== "user";
                       const newDay = i === 0 || dayKey(messages[i - 1].created_at) !== dayKey(m.created_at);
@@ -190,18 +196,24 @@ export default function InboxPage() {
                           <div className={cn("flex flex-col", mine ? "items-end" : "items-start")}>
                             <div
                               className={cn(
-                                "max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-4 py-2 text-sm sm:max-w-[75%]",
+                                "max-w-[85%] break-words rounded-xl px-4 py-2 text-sm sm:max-w-[75%]",
                                 m.sender === "user"
                                   ? "bg-slate-100 text-slate-800"
                                   : m.sender === "manager"
-                                  ? "bg-orange-50 text-orange-900"
+                                  ? "bg-orange-50 text-orange-900 dark:bg-orange-500/10 dark:text-orange-200"
                                   : "bg-brand text-white"
                               )}
                             >
-                              {m.text}
+                              <MessageBody message={m} />
                             </div>
                             <span className="mt-1 px-1 text-[11px] tabular-nums text-slate-400">
-                              {m.sender === "manager" ? t("Менеджер · ") : m.sender === "ai" ? t("ИИ · ") : ""}
+                              {m.sender === "manager"
+                                ? m.source
+                                  ? `${humanSource({ paused_by: m.source, paused_name: m.author })} · `
+                                  : t("Менеджер · ")
+                                : m.sender === "ai"
+                                ? t("ИИ · ")
+                                : ""}
                               {formatTime(m.created_at)}
                             </span>
                           </div>

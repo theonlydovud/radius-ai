@@ -93,7 +93,21 @@ const DEFAULT_STAGES: Stages = { new: "Новая", in_progress: "В работ�
 const DEFAULT_LOST_REASONS = ["too_expensive", "no_response", "just_asking", "bad_timing", "chose_other", "other"];
 const DEFAULT_TERMS: Terms = { lead: "request", manager: "manager", amount: "amount" };
 
+/**
+ * Функции, включённые у всех компаний. Выключить может только владелец платформы: у одной компании
+ * или у всех сразу (lib/switches.ts):
+ *   human_pause — бот молчит, когда клиенту ответил человек;
+ *   media       — голосовые и картинки;
+ *   learning    — «Обучение» на ответах человека;
+ *   mcp         — подключение Claude.
+ */
+export const FLAGS = ["human_pause", "media", "learning", "mcp"] as const;
+export type Flag = (typeof FLAGS)[number];
+
 export type CompanySettings = {
+  flags: Record<Flag, boolean>;
+  /** Мягкая пауза: сколько минут человек должен молчать, чтобы ИИ продолжил. */
+  pause: { minutes: number };
   deal: DealSettings;
   deadlines: { not_taken_minutes: number; no_offer_hours: number; stuck_days: number };
   work: { days: number[]; start: string; end: string; tz: string };
@@ -152,6 +166,8 @@ export function applyTemplate(current: CompanySettings, template: Template): Com
 }
 
 export const DEFAULT_SETTINGS: CompanySettings = {
+  flags: { human_pause: true, media: true, learning: true, mcp: true },
+  pause: { minutes: 5 },
   deal: {
     enabled: false,
     type_label: "Вид сделки",
@@ -227,6 +243,8 @@ export function normalizeSettings(raw: any): CompanySettings {
   const modules: Modules = { deadlines: rm.deadlines === undefined ? raw?.deadlines !== undefined : rm.deadlines === true, partners: rm.partners === true };
 
   return {
+    flags: Object.fromEntries(FLAGS.map((f) => [f, raw?.flags?.[f] !== false])) as Record<Flag, boolean>,
+    pause: { minutes: num(raw?.pause?.minutes, d.pause.minutes, 1, 60) },
     template,
     stages,
     lost_reasons,

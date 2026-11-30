@@ -50,6 +50,32 @@ export interface ChatSession {
   status: SessionStatus;
   created_at: string;
   accounts?: Pick<Account, "platform" | "account_name">;
+  /** Последнее сообщение в чате: по нему сортируется список. */
+  last_message_at?: string | null;
+  /** Последнее изменение чата или его сообщений. */
+  updated_at?: string | null;
+  /**
+   * Кто ответил вместо ИИ. status ai_active и pause_until в будущем — мягкая пауза, ИИ продолжит сам;
+   * status manager_takeover — диалог перехвачен, ИИ вернётся только по кнопке.
+   */
+  paused_by?: "crm" | "instagram" | null;
+  paused_name?: string | null;
+  pause_until?: string | null;
+}
+
+/** Кто сейчас ведёт диалог (приходит вместе с перепиской). */
+export type ChatState = Pick<ChatSession, "id" | "status" | "paused_by" | "paused_name" | "pause_until" | "updated_at">;
+
+export interface MediaItem {
+  kind: "voice" | "image" | "video" | "file" | "post" | "story" | "story_reply";
+  status: "processing" | "ok" | "failed" | "too_long" | "skipped" | "unsupported";
+  path?: string;
+  mime?: string;
+  /** Расшифровка голосового или описание картинки. */
+  text?: string;
+  caption?: string;
+  /** Временная ссылка на файл; нет — файл не сохранился или уже удалён. */
+  url?: string;
 }
 
 export type Sender = "user" | "ai" | "manager";
@@ -60,6 +86,10 @@ export interface Message {
   sender: Sender;
   text: string;
   created_at: string;
+  media?: MediaItem[] | null;
+  /** Откуда ответил человек и, если из CRM, кто именно. */
+  source?: "crm" | "instagram" | null;
+  author?: string | null;
 }
 
 export type LeadStatus = "new" | "in_progress" | "offered" | "sold" | "not_sold";
@@ -200,4 +230,5 @@ export interface LeadStats {
 export interface SandboxChatMessage {
   role: "user" | "model";
   text: string;
+  media?: MediaItem[];
 }

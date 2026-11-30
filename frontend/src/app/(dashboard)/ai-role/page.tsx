@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { AccountPicker, useSelectedBot } from "@/components/bot-selector";
+import { VersionHistory } from "@/components/version-history";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
@@ -39,6 +40,8 @@ export default function AiRolePage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  // После отката загружаем роль заново.
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -64,7 +67,7 @@ export default function AiRolePage() {
     return () => {
       cancelled = true;
     };
-  }, [botId, ready]);
+  }, [botId, ready, reload]);
 
   async function save() {
     if (!botId) return;
@@ -134,6 +137,7 @@ export default function AiRolePage() {
           </p>
         </Card>
       )}
+      {ready && !loading && botId && <VersionHistory botId={botId} version={saved} onRollback={() => setReload((n) => n + 1)} />}
     </div>
   );
 }

@@ -122,7 +122,7 @@ function LoginForm() {
         {t("или")}
         <span className="h-px flex-1 bg-slate-200" />
       </div>
-      <TelegramAuthButton label={t("Войти через Telegram")} />
+      <TelegramAuthButton label={t("Войти через Telegram")} returnTo={next} />
       <p className="mt-4 text-center text-sm text-slate-500">
         {t("Нет аккаунта?")}{" "}
         <Link href="/register" className="font-medium text-brand hover:underline">

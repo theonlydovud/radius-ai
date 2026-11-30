@@ -5,8 +5,10 @@ import { getOrCreateSession } from "./conversation";
 import { lockSession, replyAfterPause } from "./burst";
 import { replyToPending } from "./auto-reply";
 import { backendUrl, frontendUrl } from "./urls";
-import { describeImage, transcribeAudio } from "./assistant";
-import { invalidateAccountCache } from "./gemini";
+import { accountCompany } from "./tenant";
+import type { AuthCompany } from "./auth";
+import { aiSilent, notifyClientWaiting, pauseByHuman } from "./pause";
+import { attachMedia, parseMedia, pendingMedia, type IncomingMedia } from "./media";
 
 /**
  * Instagram Direct через «Instagram API with Instagram Login» (graph.instagram.com).
@@ -254,15 +256,39 @@ function splitMessage(text: string) {
   return parts;
 }
 
-export async function sendInstagramMessage(token: string, recipientId: string, text: string) {
+/**
+ * Отправить текст клиенту (длинный — частями). Каждая часть сначала записывается в sent_messages:
+ * по этому списку её echo отличается от сообщения, которое человек написал в Instagram.
+ * canSend спрашиваем перед каждой частью: «нет» — остальное не отправляем.
+ * Возвращает то, что ушло ("" — ничего).
+ */
+export async function sendInstagramMessage(
+  token: string,
+  recipientId: string,
+  text: string,
+  opts: { sessionId: string; canSend?: () => Promise<boolean> }
+) {
+  const supabase = createAdminClient();
   const host = isInstagramLoginToken(token) ? IG_GRAPH : FB_GRAPH;
+  const sent: string[] = [];
   for (const part of splitMessage(text)) {
-    await graph(`${host}/me/messages`, {
+    const { data: out, error } = await supabase.from("sent_messages").insert({ session_id: opts.sessionId, text: part }).select("id").single();
+    if (error) console.error(`[ig] исходящее не записано: ${error.message}`);
+    if (opts.canSend && !(await opts.canSend())) {
+      // Не отправили — echo не будет. Иначе такой же текст от человека мы приняли бы за свой.
+      if (out) await supabase.from("sent_messages").delete().eq("id", out.id);
+      break;
+    }
+    const res = await graph(`${host}/me/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ recipient: { id: recipientId }, message: { text: part } }),
     });
+    sent.push(part);
+    // Echo мог прийти раньше и уже записать свой id — его не затираем.
+    if (out && res.message_id) await supabase.from("sent_messages").update({ mid: String(res.message_id) }).eq("id", out.id).is("mid", null);
   }
+  return sent.join("\n");
 }
 
 // ---------------------------------------------------------------------
@@ -288,7 +314,7 @@ type IgAccount = { id: string; account_name: string; access_token: string; compa
 type IgEvent = {
   sender?: { id?: string };
   recipient?: { id?: string };
-  message?: { mid?: string; text?: string; is_echo?: boolean; attachments?: unknown[]; is_deleted?: boolean };
+  message?: { mid?: string; text?: string; is_echo?: boolean; app_id?: string | number; attachments?: unknown[]; is_deleted?: boolean };
   [key: string]: unknown;
 };
 
@@ -309,6 +335,14 @@ const g = globalThis as unknown as {
 };
 const reg = (g.__radiusIg ??= { seen: new Set(), names: new Map() });
 
+/** Meta иногда присылает событие дважды: первый отсев — память, второй — messages.external_id. */
+function firstTime(mid: string) {
+  if (reg.seen.has(mid)) return false;
+  reg.seen.add(mid);
+  if (reg.seen.size > 2000) reg.seen.delete(reg.seen.values().next().value as string);
+  return true;
+}
+
 /**
  * Разбирает тело вебхука. Промис завершается, когда все сообщения сохранены и бот на них
  * ответил (после паузы склейки) — маршрут отдаёт 200 сразу, а этот промис держит в фоне.
@@ -328,10 +362,9 @@ export async function handleInstagramWebhook(body: any, fixedAccountId?: string)
 
     for (const event of events) {
       const senderId = event.sender?.id;
-      const text = event.message?.text;
-      const attachments = Array.isArray(event.message?.attachments) ? event.message.attachments : [];
-      if (!senderId || (!text && attachments.length === 0)) {
-        console.log(`[ig] пропущено (нет текста и вложений): ${describeEvent(event)}`);
+      const message = event.message;
+      if (!senderId || !message || message.is_deleted) {
+        console.log(`[ig] пропущено (не сообщение): ${describeEvent(event)}`);
         continue;
       }
 
@@ -345,27 +378,29 @@ export async function handleInstagramWebhook(body: any, fixedAccountId?: string)
         console.warn(`[ig] нет аккаунта для entry.id=${entry.id} — подключите его во вкладке «Аккаунты»`);
         continue;
       }
+      const company = await accountCompany(account.id);
+      const flags = company?.settings.flags;
 
-      const mid = event.message?.mid ?? `${senderId}:${text ?? "attachment"}`;
-      if (reg.seen.has(mid)) continue;
-      reg.seen.add(mid);
-      if (reg.seen.size > 2000) reg.seen.delete(reg.seen.values().next().value as string);
+      const text = message.text ?? "";
+      const media = flags?.media ? parseMedia(message) : [];
 
-      if (event.message?.is_echo) {
+      if (message.is_echo) {
+        // Echo приходит на каждое исходящее сообщение. Наше приложение — точно не человек; чужой app_id
+        // (например, Meta Business Suite) ничего не доказывает, поэтому дальше сверяем id сообщения.
+        const ours = message.app_id !== undefined && String(message.app_id) === process.env.INSTAGRAM_APP_ID;
         const clientId = event.recipient?.id;
-        // app_id — сообщение отправило приложение через API (наш бот или панель), а не человек в Instagram.
-        if ((event.message as any)?.app_id) continue;
-        if (clientId) {
-          tasks.push(receiveManagerEcho(account, clientId, text ?? "", attachments, mid).catch((e) => console.error(`[ig] echo: ${e?.message ?? e}`)));
-        }
+        if (!company || !flags?.human_pause || ours || !clientId || !message.mid || !firstTime(message.mid)) continue;
+        tasks.push(receiveHumanEcho(account, company, clientId, text, media, message).catch((e) => console.error(`[ig] echo: ${e?.message ?? e}`)));
         continue;
       }
       if (senderId === String(entry.id)) continue;
-
-      const mediaText = attachments.length ? await attachmentText(attachments, account.access_token, account.company_id) : "";
-      const combined = [text, mediaText].filter(Boolean).join("\n");
-      if (!combined) continue;
-      tasks.push(receiveInstagramMessage(account, senderId, combined, mid).catch((e) => console.error(`[ig] ${e?.message ?? e}`)));
+      if (!text && !media.length) {
+        console.log(`[ig] пропущено (нет текста и вложений): ${describeEvent(event)}`);
+        continue;
+      }
+      const mid = message.mid ?? `${senderId}:${text || "attachment"}`;
+      if (!firstTime(mid)) continue;
+      tasks.push(receiveInstagramMessage(account, company, senderId, text, media, mid).catch((e) => console.error(`[ig] ${e?.message ?? e}`)));
     }
   }
   await Promise.all(tasks);
@@ -388,99 +423,117 @@ async function clientName(token: string, senderId: string) {
 }
 
 const normText = (t: string) => t.replace(/\s+/g, " ").trim();
+const OWN_ECHO_MS = 10 * 60_000;
 
-/** Echo своего же сообщения: ответа бота или ответа из панели DexaAI за последние 10 минут (целиком или частью). */
-async function isOwnReply(supabase: any, sessionId: string, echo: string) {
-  const since = new Date(Date.now() - 10 * 60_000).toISOString();
-  const { data } = await supabase.from("messages").select("text").eq("session_id", sessionId).in("sender", ["ai", "manager"]).gte("created_at", since);
-  const e = normText(echo);
-  return (data ?? []).some((m: { text: string }) => {
-    const t = normText(m.text ?? "");
-    return t && (t === e || t.includes(e) || e.includes(t));
-  });
+/**
+ * Это echo нашего сообщения (бот или CRM)? Сначала по id. Если echo обогнало ответ Meta или id не
+ * совпал — по тексту: каждая наша отправка «забирает» ровно одно echo, поэтому такой же текст,
+ * который человек напишет позже, своим уже не считается. Ошибка базы — исключение, а не «человек».
+ */
+async function isOwnEcho(sessionId: string, mid: string, text: string) {
+  const supabase = createAdminClient();
+  const echoed_at = new Date().toISOString();
+  const byId = await supabase.from("sent_messages").update({ echoed_at }).eq("mid", mid).select("id");
+  if (byId.error) throw new Error(byId.error.message);
+  if (byId.data?.length) return true;
+  if (!text) return false;
+
+  const { data, error } = await supabase
+    .from("sent_messages")
+    .select("id, text")
+    .eq("session_id", sessionId)
+    .is("echoed_at", null)
+    .gte("created_at", new Date(Date.now() - OWN_ECHO_MS).toISOString())
+    .order("created_at", { ascending: true });
+  if (error) throw new Error(error.message);
+  for (const row of (data ?? []) as { id: string; text: string }[]) {
+    if (normText(row.text) !== normText(text)) continue;
+    const { data: claimed } = await supabase.from("sent_messages").update({ echoed_at, mid }).eq("id", row.id).is("echoed_at", null).select("id");
+    if (claimed?.length) return true;
+  }
+  return false;
 }
 
 /**
- * Echo ответа, который менеджер написал сам в Instagram: включаю молчание ИИ в этом чате
- * и сохраняю пару «вопрос — ответ менеджера» в знания. Свои ответы (бота и из панели) — пропускаю.
+ * Клиенту ответил человек прямо из Instagram или Meta Business Suite: бот в этом чате сразу замолкает
+ * (ответ, который он готовил, не уйдёт), сообщение попадает в историю. В «Знания» отсюда ничего не
+ * пишется: предложения собирает lib/learning.ts, а добавляет их только руководитель.
  */
-async function receiveManagerEcho(account: IgAccount, clientId: string, text: string, attachments: unknown[], mid: string) {
+async function receiveHumanEcho(account: IgAccount, company: AuthCompany, clientId: string, text: string, media: IncomingMedia[], message: NonNullable<IgEvent["message"]>) {
   const supabase = createAdminClient();
-  const session = await getOrCreateSession(supabase, account.id, clientId, await clientName(account.access_token, clientId));
-  if (!session) return;
+  const mid = message.mid!;
+  const session = await getOrCreateSession(supabase, account.id, clientId, () => clientName(account.access_token, clientId));
+  if (!session) throw new Error("диалог не найден и не создан");
 
-  const mediaText = attachments.length ? await attachmentText(attachments, account.access_token, account.company_id) : "";
-  const reply = [text, mediaText].filter(Boolean).join("\n").trim();
-  if (!reply) return;
-
-  // Echo приходит на КАЖДОЕ сообщение с аккаунта — и на ответы самого бота, и на ответы из панели.
-  // Это не менеджер: иначе бот после первого же своего ответа замолкал в чате и учился сам на себе.
-  // Ответ бота сохраняется уже после отправки — подождём его и сверим текст (длинный ответ уходит частями).
-  await new Promise((r) => setTimeout(r, 4000));
-  if (await isOwnReply(supabase, session.id, reply)) return;
-
-  await supabase.from("chat_sessions").update({ status: "manager_takeover" }).eq("id", session.id);
-
+  // Повтор доставки: это сообщение уже учтено, отсчёт паузы заново не начинаем.
   const { data: dup } = await supabase.from("messages").select("id").eq("session_id", session.id).eq("external_id", mid).limit(1);
-  if (!dup?.length) {
-    let result = await supabase.from("messages").insert({ session_id: session.id, sender: "manager", text: reply, external_id: mid }).select("id").single();
-    if (result.error && /external_id/.test(result.error.message)) {
-      result = await supabase.from("messages").insert({ session_id: session.id, sender: "manager", text: reply }).select("id").single();
-    }
-  }
+  if (dup?.length || (await isOwnEcho(session.id, mid, text))) return;
 
-  const { data: lastUser } = await supabase
+  await pauseByHuman(session, company, "instagram");
+  // app_id в логе: по нему видно, что присылает Meta из приложения Instagram и из Business Suite.
+  console.log(`[ig:${account.id.slice(0, 8)}] клиенту ответил человек из Instagram — бот на паузе (app_id: ${message.app_id ?? "нет"})`);
+
+  const { data: inserted, error } = await supabase
     .from("messages")
-    .select("text")
-    .eq("session_id", session.id)
-    .eq("sender", "user")
-    .order("created_at", { ascending: false })
-    .limit(1);
-  const question = lastUser?.[0]?.text?.trim();
-  if (question) {
-    const content = `Вопрос клиента: ${question}\nПравильный ответ менеджера: ${reply}`;
-    await supabase.from("knowledge").insert({ account_id: account.id, title: "Эталонный ответ менеджера", content });
-    invalidateAccountCache(account.id);
+    .insert({ session_id: session.id, sender: "manager", source: "instagram", text: text || (media.length ? "" : "[вложение]"), external_id: mid, ...(media.length ? { media: pendingMedia(media) } : {}) })
+    .select("id")
+    .single();
+  if (error) {
+    if (error.code !== "23505") console.error(`[ig] сообщение человека не сохранено: ${error.message}`);
+    return;
   }
+  if (media.length) await attachMedia({ messageId: inserted.id, sessionId: session.id, accountId: account.id, companyId: company.id, text, incoming: media });
 }
 
 /**
  * Сообщение клиента: сразу в БД, ответ — после паузы (см. burst.ts).
  * Meta иногда присылает одно сообщение дважды: повтор узнаём по mid.
+ * Вложения скачиваются параллельно с паузой: если не успеют, ответ их подождёт (auto-reply.ts).
  */
-async function receiveInstagramMessage(account: IgAccount, senderId: string, text: string, mid: string) {
+async function receiveInstagramMessage(account: IgAccount, company: AuthCompany | null, senderId: string, text: string, media: IncomingMedia[], mid: string) {
   const supabase = createAdminClient();
   const tag = `[ig:${account.id.slice(0, 8)}]`;
-  const session = await getOrCreateSession(supabase, account.id, senderId, await clientName(account.access_token, senderId));
+  const session = await getOrCreateSession(supabase, account.id, senderId, () => clientName(account.access_token, senderId));
   if (!session) return;
 
   const { data: dup, error: dupError } = await supabase.from("messages").select("id").eq("session_id", session.id).eq("external_id", mid).limit(1);
   if (!dupError && dup?.length) return;
-  let { data: inserted, error } = await supabase.from("messages").insert({ session_id: session.id, sender: "user", text, external_id: mid }).select("id").single();
+  const row = { session_id: session.id, sender: "user", text, ...(media.length ? { media: pendingMedia(media) } : {}) };
+  let { data: inserted, error } = await supabase.from("messages").insert({ ...row, external_id: mid }).select("id").single();
   if (error && /external_id/.test(error.message)) {
-    ({ data: inserted, error } = await supabase.from("messages").insert({ session_id: session.id, sender: "user", text }).select("id").single());
+    ({ data: inserted, error } = await supabase.from("messages").insert(row).select("id").single());
   }
   if (error || !inserted) {
     if (error?.code !== "23505") console.error(`${tag} сообщение не сохранено: ${error?.message}`);
     return;
   }
-  console.log(`${tag} сообщение от ${senderId}: «${text.slice(0, 60)}»`);
-  await screen(text, { companyId: account.company_id, source: "client", accountId: account.id, sessionId: session.id });
-  if (session.status === "manager_takeover") {
-    console.log(`${tag} диалог у менеджера — ИИ не отвечает`);
+  console.log(`${tag} сообщение от ${senderId}: «${text.slice(0, 60)}»${media.length ? ` + вложения: ${media.map((m) => m.kind).join(", ")}` : ""}`);
+  const messageId: string = inserted.id;
+  const check = (t: string) => screen(t, { companyId: account.company_id, source: "client", accountId: account.id, sessionId: session.id });
+  const full = media.length
+    ? attachMedia({ messageId, sessionId: session.id, accountId: account.id, companyId: account.company_id ?? null, text, incoming: media })
+    : Promise.resolve(text);
+
+  // Отсчёт паузы сообщение клиента не меняет. Когда пауза закончится, на него ответит lib/pause-end.ts.
+  if (aiSilent(session)) {
+    console.log(`${tag} диалог у человека — ИИ не отвечает`);
+    const said = await full;
+    await check(said);
+    if (company && session.status !== "manager_takeover") await notifyClientWaiting(session, company, said);
     return;
   }
 
-  await replyAfterPause(session.id, inserted.id, () => replyNow(account, senderId));
+  await Promise.all([full.then(check), replyAfterPause(session.id, messageId, () => replyNow(account, senderId))]);
 }
 
-function replyNow(account: Pick<IgAccount, "id" | "access_token">, senderId: string) {
+/** Ответить сейчас на всё, что клиент написал после последнего ответа. Блокировку диалога берёт вызывающий. */
+export function replyNow(account: Pick<IgAccount, "id" | "access_token">, senderId: string) {
   return replyToPending({
     accountId: account.id,
     clientId: senderId,
     clientName: "Клиент Instagram",
     tag: `[ig:${account.id.slice(0, 8)}]`,
-    send: (text) => sendInstagramMessage(account.access_token, senderId, text),
+    send: (text, sessionId, canSend) => sendInstagramMessage(account.access_token, senderId, text, { sessionId, canSend }),
   });
 }
 
@@ -489,37 +542,8 @@ export async function retryInstagramReply(account: Pick<IgAccount, "id" | "acces
   await replyNow(account, senderId);
 }
 
-/**
- * Скачиваю вложения Instagram и передаю голосовые/фото в Gemini для расшифровки и описания.
- */
-async function attachmentText(attachments: unknown[], token: string, companyId?: string | null) {
-  const pieces: string[] = [];
-  for (const raw of attachments) {
-    const a = raw as { type?: string; payload?: { url?: string; mime_type?: string } };
-    const url = a.payload?.url;
-    if (!url) continue;
-    try {
-      const mediaUrl = new URL(url);
-      mediaUrl.searchParams.set("access_token", token);
-      const res = await fetch(mediaUrl.toString());
-      if (!res.ok) continue;
-      const mime = a.payload?.mime_type || res.headers.get("content-type")?.split(";")[0] || "";
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > 10_000_000) continue;
-      const base64 = buf.toString("base64");
-      if (/^(audio|voice)\//.test(mime) || a.type === "audio" || a.type === "voice") {
-        const text = await transcribeAudio(base64, mime || "audio/mpeg", companyId ?? undefined);
-        if (text) pieces.push(`[голосовое сообщение: ${text}]`);
-      } else if (/^image\//.test(mime) || a.type === "image") {
-        const text = await describeImage(base64, mime || "image/jpeg", companyId ?? undefined);
-        if (text) pieces.push(`[изображение: ${text}]`);
-      } else if (a.type === "video") {
-        pieces.push("[клиент отправил видео]");
-      }
-    } catch (e: any) {
-      console.warn(`[ig] не удалось обработать вложение: ${e?.message ?? e}`);
-    }
-  }
-  return pieces.join("\n");
+/** Раз в сутки: список исходящих старше недели уже не нужен, их echo давно пришло. */
+export async function cleanupSentMessages() {
+  const { error } = await createAdminClient().from("sent_messages").delete().lt("created_at", new Date(Date.now() - 7 * 86_400_000).toISOString());
+  if (error) throw new Error(error.message);
 }
-

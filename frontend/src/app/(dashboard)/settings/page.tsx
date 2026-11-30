@@ -12,7 +12,8 @@ import { InstagramAccountsCard } from "@/components/instagram-accounts-card";
 import { DealSettingsCard } from "@/components/deal-settings-card";
 import { FunnelSettingsCard } from "@/components/funnel-settings-card";
 import { McpConnectorCard } from "@/components/mcp-connector-card";
-import { hasFeature, useCurrentUser } from "@/components/current-user";
+import { PauseSettingsCard } from "@/components/pause-settings-card";
+import { hasFeature, isSwitchedOff, useCurrentUser } from "@/components/current-user";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
@@ -43,6 +44,7 @@ export default function SettingsPage() {
         <p className="mt-1 text-sm text-slate-500">{t("Instagram, менеджеры и очередь заявок.")}</p>
       </div>
       <InstagramAccountsCard />
+      <PauseSettingsCard />
       <McpConnectorCard />
       <FunnelSettingsCard />
       <DealSettingsCard />
@@ -59,7 +61,9 @@ export default function SettingsPage() {
       </Card>
       {hasFeature(company, "lead_transfer") ? <ManagersCard /> : (
         <p className="mt-6 max-w-2xl rounded-xl border border-dashed border-slate-200 px-4 py-3 text-sm text-slate-500">
-          {t("Менеджеры, очередь заявок и передача заявок открываются на тарифах Business и Pro.")}
+          {isSwitchedOff(company, "lead_transfer")
+            ? t("Функция сейчас отключена администрацией DexaAI.")
+            : t("Менеджеры, очередь заявок и передача заявок открываются на тарифах Business и Pro.")}
         </p>
       )}
     </div>
@@ -175,6 +179,7 @@ function TelegramSettingsPage() {
       </div>
 
       <InstagramAccountsCard />
+      <PauseSettingsCard />
       <McpConnectorCard />
       <FunnelSettingsCard />
       <DealSettingsCard />

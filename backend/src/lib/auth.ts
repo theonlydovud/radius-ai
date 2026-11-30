@@ -4,6 +4,7 @@ import { createAdminClient } from "./supabase/server";
 import { ALL_FEATURES, findPlan, getPlans, type Features, type Plan } from "./plans";
 import { normalizeSettings, type CompanySettings } from "./company-settings";
 import { isPlatformAdmin, PLATFORM_NAME } from "./platform";
+import { companyOff, globalOff, type Switch } from "./switches";
 
 /**
  * Вход в DexaAI. Два шага, оба запоминаются на устройстве на год (httpOnly-куки):
@@ -47,8 +48,10 @@ export type AuthCompany = {
   multi_device: boolean;
   /** Тариф; у unlimited-компаний — null. */
   plan: { code: string; name: string; price: number } | null;
-  /** Что открыто тарифом. Проверяется в index.ts и в хендлерах, меню строится по этим же флагам. */
+  /** Что открыто тарифом и не выключено владельцем платформы. Проверяется в index.ts и в хендлерах, меню строится по этим же флагам. */
   features: Features;
+  /** Что выключил владелец платформы — у этой компании или у всех (lib/switches.ts). */
+  off: Switch[];
   usage: {
     messages_used: number;
     /** null — без лимита. */
@@ -391,12 +394,14 @@ function trialEnd(c: CompanyRow) {
   return new Date(start + TRIAL_DAYS * 86_400_000).toISOString();
 }
 
-export function publicCompany(c: CompanyRow, plans: Plan[]): AuthCompany {
+export function publicCompany(c: CompanyRow, plans: Plan[], offForAll: Switch[]): AuthCompany {
+  const off = [...new Set([...offForAll, ...companyOff(c.settings)])];
   const unlimited = c.unlimited === true;
   // До migration-multitenant.sql статуса trial нет: самостоятельная регистрация — pending.
   const trial = !unlimited && (c.status === "trial" || c.status === "pending");
   const ends = trial ? trialEnd(c) : null;
   const plan = unlimited ? null : findPlan(plans, c.plan);
+  const features = Object.fromEntries(Object.entries(plan ? plan.features : ALL_FEATURES).map(([k, v]) => [k, v && !off.includes(k as Switch)])) as Features;
   const used = Number(c.messages_used) || 0;
   const periodEnd = trial ? ends : unlimited ? null : c.period_end ?? null;
   const ai_blocked =
@@ -412,7 +417,8 @@ export function publicCompany(c: CompanyRow, plans: Plan[]): AuthCompany {
     unlimited,
     multi_device: unlimited || c.multi_device === true,
     plan: plan ? { code: plan.code, name: plan.name, price: plan.price } : null,
-    features: plan ? plan.features : ALL_FEATURES,
+    features,
+    off,
     usage: {
       messages_used: used,
       messages_limit: plan ? plan.messages_limit : null,
@@ -421,22 +427,28 @@ export function publicCompany(c: CompanyRow, plans: Plan[]): AuthCompany {
       instagram_accounts: plan ? plan.instagram_accounts : null,
     },
     ai_blocked,
-    settings: (() => {
-      const s = normalizeSettings(c.settings);
-      if (plan && !plan.features.deal) s.deal.enabled = false;
-      // Контроль сроков — только при 2+ сотрудниках и в тарифе с ответственными.
-      if ((plan && !plan.features.lead_transfer) || (c.staff_count ?? 1) < 2) s.modules.deadlines = false;
-      return s;
-    })(),
+    settings: effectiveSettings(normalizeSettings(c.settings), { features, off, staff_count: c.staff_count ?? 1 }),
     staff_count: c.staff_count ?? 1,
     blocked: c.blocked === "frozen" || c.blocked === "banned" ? c.blocked : null,
     blocked_reason: c.blocked_reason ?? null,
   };
 }
 
+/** Настройки, как они действуют сейчас: с учётом тарифа, команды и выключателей владельца платформы. */
+export function effectiveSettings(s: CompanySettings, c: Pick<AuthCompany, "features" | "off" | "staff_count">): CompanySettings {
+  return {
+    ...s,
+    flags: Object.fromEntries(Object.entries(s.flags).map(([k, v]) => [k, v && !c.off.includes(k as Switch)])) as CompanySettings["flags"],
+    deal: { ...s.deal, enabled: s.deal.enabled && c.features.deal },
+    // Контроль сроков — только при 2+ сотрудниках и в тарифе с ответственными.
+    modules: { ...s.modules, deadlines: s.modules.deadlines && c.features.lead_transfer && c.staff_count >= 2 },
+  };
+}
+
 /** Компания для ответа API: статус, тариф, лимиты (тарифы — из таблицы plans, кэш 1 мин). */
 export async function describeCompany(c: CompanyRow): Promise<AuthCompany> {
-  return publicCompany(c, await getPlans());
+  const [plans, off] = await Promise.all([getPlans(), globalOff()]);
+  return publicCompany(c, plans, off);
 }
 
 /** Люди компании для экрана «Выберите менеджера». */

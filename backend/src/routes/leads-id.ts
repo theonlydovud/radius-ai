@@ -1,3 +1,4 @@
+import { closedError } from "../lib/switches";
 import { createAdminClient } from "../lib/supabase/server";
 import { fetchLead, leadControl } from "../lib/leads";
 import { hasStage, isValidLostReason } from "../lib/company-settings";
@@ -61,7 +62,7 @@ export async function PATCH(req: Request, { params, auth }: RouteContext) {
   // Ответственный
   if (body.manager_id !== undefined) {
     if (!company.features.lead_transfer) {
-      return Response.json({ error: "Передача заявок менеджерам недоступна на вашем тарифе.", code: "plan_required", feature: "lead_transfer" }, { status: 403 });
+      return Response.json(closedError(company, "lead_transfer"), { status: 403 });
     }
     if (body.manager_id !== null) {
       const { data: manager } = await supabase.from("managers").select("id").eq("id", body.manager_id).eq("company_id", company.id).maybeSingle();

@@ -1,8 +1,9 @@
 import { createAdminClient } from "../lib/supabase/server";
-import { invalidateAccountCache } from "../lib/gemini";
-import { ownsAccount, ownsAccountRow } from "../lib/tenant";
+import { changeContent } from "../lib/ai-content";
+import { accountOfRow, ownsAccount } from "../lib/tenant";
 import type { RouteContext } from "../index";
 
+const by = (ctx: RouteContext, note: string) => ({ author: ctx.auth!.name, source: "cabinet" as const, note });
 const notFound = () => Response.json({ error: "Аккаунт не найден." }, { status: 404 });
 
 export async function GET(req: Request, ctx: RouteContext) {
@@ -33,14 +34,15 @@ export async function POST(req: Request, ctx: RouteContext) {
     );
   }
 
-  const { data, error } = await supabase
-    .from("knowledge")
-    .insert({ title: body.title, content: body.content, account_id: body.account_id })
-    .select()
-    .single();
+  const { data, error } = await changeContent(body.account_id, by(ctx, "Добавлено: " + body.title), async () =>
+    supabase
+      .from("knowledge")
+      .insert({ title: body.title, content: body.content, account_id: body.account_id })
+      .select()
+      .single()
+  );
 
   if (error) return Response.json({ error: error.message }, { status: 500 });
-  invalidateAccountCache(body.account_id);
   return Response.json({ data });
 }
 
@@ -49,7 +51,8 @@ export async function PATCH(req: Request, ctx: RouteContext) {
   const body = await req.json();
 
   if (!body.id) return Response.json({ error: "id обязателен." }, { status: 400 });
-  if (!(await ownsAccountRow(ctx.auth!.company.id, "knowledge", body.id))) return notFound();
+  const accountId = await accountOfRow(ctx.auth!.company.id, "knowledge", body.id);
+  if (!accountId) return notFound();
   if (!body.title?.trim() || !body.content?.trim()) {
     return Response.json(
       { error: "Поля title и content обязательны." },
@@ -57,15 +60,16 @@ export async function PATCH(req: Request, ctx: RouteContext) {
     );
   }
 
-  const { data, error } = await supabase
-    .from("knowledge")
-    .update({ title: body.title, content: body.content })
-    .eq("id", body.id)
-    .select()
-    .single();
+  const { data, error } = await changeContent(accountId, by(ctx, "Изменено: " + (body.title ?? "статья знаний")), async () =>
+    supabase
+      .from("knowledge")
+      .update({ title: body.title, content: body.content })
+      .eq("id", body.id)
+      .select()
+      .single()
+  );
 
   if (error) return Response.json({ error: error.message }, { status: 500 });
-  invalidateAccountCache(data?.account_id);
   return Response.json({ data });
 }
 
@@ -73,12 +77,13 @@ export async function DELETE(req: Request, ctx: RouteContext) {
   const supabase = createAdminClient();
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
-  if (id && !(await ownsAccountRow(ctx.auth!.company.id, "knowledge", id))) return notFound();
 
   if (!id) return Response.json({ error: "id обязателен." }, { status: 400 });
 
-  const { error } = await supabase.from("knowledge").delete().eq("id", id);
+  const accountId = await accountOfRow(ctx.auth!.company.id, "knowledge", id);
+  if (!accountId) return notFound();
+
+  const { error } = await changeContent(accountId, by(ctx, "Удалено: статья знаний"), async () => supabase.from("knowledge").delete().eq("id", id));
   if (error) return Response.json({ error: error.message }, { status: 500 });
-  invalidateAccountCache();
   return Response.json({ ok: true });
 }

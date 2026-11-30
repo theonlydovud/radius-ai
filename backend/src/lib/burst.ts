@@ -23,7 +23,7 @@ const MAX_WAIT_MS = Number(process.env.REPLY_MAX_WAIT_MS || 60_000);
 const LOCK_STALE_MS = 2 * 60_000;
 
 /** Сообщения клиента после последнего ответа бота/менеджера (по порядку). */
-async function pendingUserMessages(sessionId: string) {
+export async function pendingUserMessages(sessionId: string) {
   const { data } = await createAdminClient()
     .from("messages")
     .select("id, sender, created_at")
@@ -60,24 +60,35 @@ export async function unlockSession(sessionId: string) {
   await createAdminClient().from("chat_sessions").update({ reply_lock_at: null }).eq("id", sessionId);
 }
 
+/** Сколько ещё ждать тишины после этого сообщения клиента. */
+export const quietLeft = (message: { created_at: string }) => Math.max(0, Date.parse(message.created_at) + QUIET_MS - Date.now());
+
 /**
  * Пауза склейки для сообщения messageId: подождать тишины и, если отвечать нам, ответить.
  * reply — сам ответ (читает всю пачку ожидающих сообщений из истории).
+ * "busy" — в этом чате уже готовится другой ответ, "skipped" — отвечать не нужно или ответит другой вызов.
  */
-export async function replyAfterPause(sessionId: string, messageId: string, reply: () => Promise<void>) {
-  await sleep(QUIET_MS);
-  const pending = await pendingUserMessages(sessionId);
-  if (!pending.length) return; // уже ответили (бот по более позднему сообщению или менеджер)
+export async function replyAfterPause(sessionId: string, messageId: string, reply: () => Promise<void>, delayMs = QUIET_MS): Promise<"done" | "skipped" | "busy"> {
+  await sleep(delayMs);
+  const [pending, { data: session }] = await Promise.all([
+    pendingUserMessages(sessionId),
+    // «*» — до миграции колонки pause_until нет.
+    createAdminClient().from("chat_sessions").select("*").eq("id", sessionId).maybeSingle(),
+  ]);
+  if (!pending.length) return "skipped"; // уже ответили (бот по более позднему сообщению или менеджер)
   const latest = pending[pending.length - 1];
-  const waited = Date.now() - Date.parse(pending[0].created_at);
+  // Во время паузы ИИ клиент мог написать давно. Ожидание серии считаем с возвращения ИИ, иначе сразу
+  // «прошло больше MAX_WAIT_MS» и бот ответил бы, пока клиент ещё пишет.
+  const since = Math.max(Date.parse(pending[0].created_at), Date.parse(session?.pause_until ?? "") || 0);
   // Клиент дописал — ответит функция его последнего сообщения. Но не дольше MAX_WAIT_MS.
-  if (latest.id !== messageId && waited < MAX_WAIT_MS) return;
-  if (!(await lockSession(sessionId))) return;
+  if (latest.id !== messageId && Date.now() - since < MAX_WAIT_MS) return "skipped";
+  if (!(await lockSession(sessionId))) return "busy";
   try {
     await reply();
   } finally {
     await unlockSession(sessionId);
   }
+  return "done";
 }
 
 /**
@@ -89,9 +100,11 @@ export function splitPending<T extends { role: string; text: string }>(turns: T[
   while (i > 0 && turns[i - 1].role === "user") i--;
   return {
     before: turns.slice(0, i),
+    pendingTurns: turns.slice(i),
     pending: turns
       .slice(i)
       .map((t) => t.text)
+      .filter(Boolean)
       .join("\n"),
   };
 }

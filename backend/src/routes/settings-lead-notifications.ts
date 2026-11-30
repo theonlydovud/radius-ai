@@ -109,7 +109,7 @@ export async function POST(req: Request) {
 
   if (body.action === "test") {
     const results = await sendToLeadChats(
-      "✅ Radius AI: test xabar. Yangi arizalar shu yerga keladi.\n(Тестовое уведомление: новые заявки будут приходить сюда.)",
+      "✅ DexaAI: test xabar. Yangi arizalar shu yerga keladi.\n(Тестовое уведомление: новые заявки будут приходить сюда.)",
       settings
     );
     return Response.json({ data: results });

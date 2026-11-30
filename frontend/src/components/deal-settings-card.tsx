@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { CompanySettings } from "@/lib/lead-meta";
 import { companyTerms, setCompanySettings } from "@/lib/lead-meta";
+import { isSwitchedOff, useCurrentUser } from "@/components/current-user";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
@@ -27,6 +28,7 @@ const DAYS = [
  * сроки контроля и рабочее время для напоминаний. В тарифе Start блок сделки не включить.
  */
 export function DealSettingsCard() {
+  const { company } = useCurrentUser();
   const [s, setS] = useState<CompanySettings | null>(null);
   const [available, setAvailable] = useState(true);
   const [deadlinesAvailable, setDeadlinesAvailable] = useState(false);
@@ -101,7 +103,7 @@ export function DealSettingsCard() {
         {!available && (
           <p className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
             <Lock className="h-3.5 w-3.5" />
-            {t("Доступно в тарифе Бизнес")}
+            {isSwitchedOff(company, "deal") ? t("Функция сейчас отключена администрацией DexaAI.") : t("Доступно в тарифе Бизнес")}
           </p>
         )}
 

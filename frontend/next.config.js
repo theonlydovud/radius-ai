@@ -9,6 +9,19 @@ const nextConfig = {
     // продолжают вызывать fetch("/api/..."), CORS не нужен.
     return [{ source: '/api/:path*', destination: `${BACKEND_URL}/api/:path*` }];
   },
+  async headers() {
+    // Страницу «Разрешить доступ» нельзя показать внутри чужого сайта: иначе нажатие «Разрешить» можно выманить обманом.
+    return [
+      {
+        source: '/connect',
+        headers: [
+          { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+        ],
+      },
+    ];
+  },
   images: {
     remotePatterns: [
       { protocol: 'https', hostname: '**.supabase.co' },

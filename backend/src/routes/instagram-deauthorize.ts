@@ -1,3 +1,4 @@
+import { deleteAccountMedia } from "../lib/media";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createAdminClient } from "../lib/supabase/server";
 import { frontendUrl } from "../lib/urls";
@@ -62,6 +63,7 @@ export async function POST(req: Request) {
       await supabase.from("messages").delete().in("session_id", chunk);
       await supabase.from("chat_sessions").delete().in("id", chunk);
     }
+    await deleteAccountMedia([acc.id]);
     sessions += ids.length;
     await supabase.from("accounts").update({ access_token: "", status: "disconnected" }).eq("id", acc.id);
   }

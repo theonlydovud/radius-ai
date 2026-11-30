@@ -17,6 +17,7 @@ import {
   X,
   LogOut,
   Users,
+  GraduationCap,
 } from "lucide-react";
 import { DexaMark, DexaWordmark } from "@/components/brand/dexa-logo";
 import { FullscreenButton } from "@/components/fullscreen-button";
@@ -27,7 +28,7 @@ import { hasFeature, logout, useCurrentUser, type Feature } from "@/components/c
 import { cn, initials } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 
-type NavItem = { href: string; label: string; icon: typeof Sparkles; feature?: Feature; partners?: boolean };
+type NavItem = { href: string; label: string; icon: typeof Sparkles; feature?: Feature; partners?: boolean; learning?: boolean };
 
 /** Пункты меню. feature — закрыто тарифом: пункт скрыт, а API отвечает 403. */
 const NAV_ITEMS: NavItem[] = [
@@ -35,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/playground", get label() { return t("Диалог с ИИ"); }, icon: MessageSquareText },
   // «Роль ИИ» — один промпт вместо прежних «Знаний ИИ» и «Правил общения».
   { href: "/ai-role", get label() { return t("Роль ИИ"); }, icon: BookOpen },
+  { href: "/learning", get label() { return t("Обучение"); }, icon: GraduationCap, learning: true },
   { href: "/leads", get label() { return leadsTitle(); }, icon: ClipboardList },
   { href: "/partners", get label() { return partnersTitle(); }, icon: Truck, partners: true },
   { href: "/stats", get label() { return t("Статистика"); }, icon: BarChart3, feature: "stats" },
@@ -96,12 +98,39 @@ function UserMenu() {
 function useNavItems() {
   const { company } = useCurrentUser();
   // «Водители» (партнёры) — только у компаний, где включён приём контактов партнёров.
-  return NAV_ITEMS.filter((i) => (!i.feature || hasFeature(company, i.feature)) && (!i.partners || company.settings?.modules?.partners === true));
+  return NAV_ITEMS.filter((i) => (!i.feature || hasFeature(company, i.feature)) && (!i.partners || company.settings?.modules?.partners === true) && (!i.learning || company.settings?.flags?.learning === true));
+}
+
+/** Событие окна: по предложению «Обучения» приняли решение — счётчик в меню нужно обновить. */
+export const LEARNING_CHANGED = "dexa:learning";
+
+/** Сколько предложений «Обучения» ждёт решения; обновляется при переходах и раз в 5 минут. */
+function useLearningCount(pathname: string | null) {
+  const { company } = useCurrentUser();
+  const enabled = company.settings?.flags?.learning === true;
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const load = () =>
+      fetch("/api/learning?count=1", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => j?.data && setCount(j.data.count))
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 5 * 60_000);
+    window.addEventListener(LEARNING_CHANGED, load);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener(LEARNING_CHANGED, load);
+    };
+  }, [enabled, pathname]);
+  return count;
 }
 
 function NavContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const items = useNavItems();
+  const learningCount = useLearningCount(pathname);
 
   return (
     <>
@@ -124,6 +153,9 @@ function NavContent({ onNavigate }: { onNavigate?: () => void }) {
             >
               <Icon className="h-4 w-4" />
               {item.label}
+              {item.learning && learningCount > 0 && (
+                <span className="ml-auto rounded-full bg-brand px-1.5 py-0.5 text-[11px] font-medium leading-none text-white">{learningCount}</span>
+              )}
             </Link>
           );
         })}

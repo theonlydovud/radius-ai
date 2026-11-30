@@ -1,5 +1,6 @@
 import { createAdminClient } from "../lib/supabase/server";
 import { ownsSession } from "../lib/tenant";
+import { resumed, takenOver } from "../lib/pause";
 import type { RouteContext } from "../index";
 
 export async function PATCH(req: Request, { params, auth }: RouteContext) {
@@ -13,12 +14,10 @@ export async function PATCH(req: Request, { params, auth }: RouteContext) {
     return Response.json({ error: "Диалог не найден." }, { status: 404 });
   }
 
-  const { data, error } = await supabase
-    .from("chat_sessions")
-    .update({ status: body.status })
-    .eq("id", params.id)
-    .select()
-    .single();
+  const pause = body.status === "manager_takeover" ? takenOver(auth!.name) : { ...resumed(), status: body.status };
+  const update = (patch: object) => supabase.from("chat_sessions").update(patch).eq("id", params.id).select().single();
+  let { data, error } = await update(pause);
+  if (error && /pause|resume/.test(error.message)) ({ data, error } = await update({ status: body.status })); // до миграции
 
   if (error) return Response.json({ error: error.message }, { status: 500 });
   return Response.json({ data });

@@ -33,6 +33,8 @@ export type SessionCompany = {
   plan?: { code: string; name: string; price: number } | null;
   /** Что открыто тарифом; нет поля (старый backend) — открыто всё. */
   features?: Partial<Record<Feature, boolean>>;
+  /** Функции, которые выключил владелец платформы. */
+  off?: string[];
   usage?: {
     messages_used: number;
     messages_limit: number | null;
@@ -58,11 +60,15 @@ export function isSolo(company: SessionCompany | null | undefined) {
   return company?.staff_count !== undefined && company.staff_count < 2;
 }
 
-export type Feature = "manual_leads" | "chat_history" | "stats" | "lead_transfer" | "assistant" | "deal";
+export type Feature = "manual_leads" | "chat_history" | "stats" | "lead_transfer" | "assistant" | "deal" | "mcp_data";
 
 /** Открыта ли функция тарифом. Сервер проверяет то же самое и отвечает 403 plan_required. */
 export function hasFeature(company: SessionCompany | null | undefined, feature: Feature) {
   return company?.features?.[feature] !== false;
+}
+/** Функцию выключил владелец платформы — дело не в тарифе, предлагать другой тариф не нужно. */
+export function isSwitchedOff(company: SessionCompany | null | undefined, feature: Feature) {
+  return company?.off?.includes(feature) === true;
 }
 export type Session = {
   company: SessionCompany | null;

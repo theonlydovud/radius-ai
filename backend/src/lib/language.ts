@@ -119,19 +119,37 @@ const SHORT: Record<ClientLanguage, string> = {
   en: "Reply in English only.",
 };
 
+/** Реплика клиента для выбора языка: что напечатал и что сказал голосом (расшифровка). */
+export type LangTurn = { role: string; typed: string; spoken: string };
+
+/**
+ * Язык ответа, когда в переписке есть голосовые или картинки. Описания картинок (они на русском)
+ * на язык не влияют. Язык — как в голосовом; алфавит для узбекского — как в последнем узбекском
+ * сообщении, которое клиент напечатал сам. Ничего не понятно — узбекский латиницей.
+ */
+export function mediaReplyLanguage(before: LangTurn[], pending: LangTurn[]): ClientLanguage {
+  const client = [...before, ...pending].filter((t) => t.role === "user");
+  const all = (t: LangTurn) => [t.typed, t.spoken].filter(Boolean).join(" ");
+  const candidates = [pending.map(all).join(" "), ...before.filter((t) => t.role === "user").reverse().slice(0, 6).map(all)];
+  const lang = candidates.map(detectLanguage).find(Boolean);
+  if (lang === "ru" || lang === "en") return lang;
+  const script = client.map((t) => detectLanguage(t.typed)).reverse().find((l) => l === "uz-latn" || l === "uz-cyrl");
+  return script ?? "uz-latn";
+}
+
 /**
  * Пометка к последнему сообщению клиента, которое уходит в модель (в базу не пишется).
  * Системную инструкцию модель на длинных узбекских правилах всё равно иногда забывала;
  * указание в самом сообщении она соблюдает.
  */
-export function withLanguageHint(latest: string, history: { role: string; text: string }[] = []) {
-  const lang = clientLanguage(latest, history);
+export function withLanguageHint(latest: string, history: { role: string; text: string }[] = [], known?: ClientLanguage) {
+  const lang = known ?? clientLanguage(latest, history);
   return lang ? `${latest}\n\n[${SHORT[lang]}]` : latest;
 }
 
 /** Добавляется в самый конец системной инструкции — после правил аккаунта, чтобы перекрыть их. */
-export function replyLanguageRule(latest: string, history: { role: string; text: string }[] = []) {
-  const lang = clientLanguage(latest, history);
+export function replyLanguageRule(latest: string, history: { role: string; text: string }[] = [], known?: ClientLanguage) {
+  const lang = known ?? clientLanguage(latest, history);
   const base = `## ЯЗЫК ОТВЕТА — главнее любых правил выше
 - Отвечай на том языке, на котором пишет клиент, и тем же алфавитом. Клиент перешёл на другой язык — переходи вслед за ним.
 - Правила выше вроде «основной язык — узбекский» или «первый ответ — на узбекском» действуют, только если язык клиента правда не понять (одно «ok», стикер, только цифры).

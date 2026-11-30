@@ -105,9 +105,9 @@ const TOOLS: FunctionDeclaration[] = [
 function tashkentToday() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 }
-const dayStart = (d: string) => new Date(`${d}T00:00:00+05:00`).toISOString();
-const dayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:00`).toISOString();
-const isDay = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
+export const dayStart = (d: string) => new Date(`${d}T00:00:00+05:00`).toISOString();
+export const dayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:00`).toISOString();
+export const isDay = (d: unknown): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d);
 
 // ---------------------------------------------------------------------
 // Инструменты
@@ -344,19 +344,6 @@ export async function transcribeAudio(base64: string, mimeType: string, companyI
       {
         text: "Дословно расшифруй эту голосовую команду (русский, узбекский или английский). Верни только текст команды, без пояснений и кавычек. Если речи нет — верни пустую строку.",
       },
-    ])
-  );
-  return res.response.text().trim();
-}
-
-/** Фото или документ → текст: изображение с грузом, накладной или другим текстом распознаёт Gemini. */
-export async function describeImage(base64: string, mimeType: string, companyId?: string) {
-  const own = await companyAi(companyId);
-  const model = (own?.client ?? genAI).getGenerativeModel({ model: own?.model ?? GEMINI_MODEL }, { timeout: 30_000 });
-  const res = await withRetry(() =>
-    model.generateContent([
-      { inlineData: { mimeType, data: base64 } },
-      { text: "Опиши, что видно на этом изображении. Если это груз, укажи тип, примерный вес или объём только если это можно разумно определить. Если это документ или товарная накладная, кратко назови важные видимые поля. Верни одну краткую фразу на русском." },
     ])
   );
   return res.response.text().trim();

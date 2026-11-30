@@ -1,6 +1,8 @@
 import { createAdminClient } from "../lib/supabase/server";
 import { clearCookie, COMPANY_COOKIE, describeCompany, invalidateAuthCache, platformSession, platformToken, setCookie, USER_COOKIE } from "../lib/auth";
-import { getPlans } from "../lib/plans";
+import { ALL_FEATURES, findPlan, getPlans } from "../lib/plans";
+import { companyOff, globalOff, isSwitch, setGlobalSwitch } from "../lib/switches";
+import { deleteAccountMedia } from "../lib/media";
 
 /**
  * Владелец платформы DexaAI (lib/platform.ts) — панель управления:
@@ -8,6 +10,7 @@ import { getPlans } from "../lib/plans";
  *   GET  /api/platform/overview            → сводка: компании, тарифы, выручка в месяц, сообщения, безопасность
  *   POST /api/platform/action { company_id, action, … } → заморозить, забанить, разбанить, тариф, продлить, сообщения, удалить
  *   GET  /api/platform/security            → журнал безопасности; POST — отметить просмотренным
+ *   GET  /api/platform/features            → { off } — что выключено у всех; POST { key, on } — выключить или включить у всех
  *   POST /api/platform/enter { company_id } → войти в компанию руководителем-«невидимкой»
  *   POST /api/platform/exit                → вернуться к панели
  * Только по куке владельца платформы; всем остальным — 404.
@@ -26,6 +29,7 @@ export const companies = {
     const p = await platformSession(req);
     if (!p) return notFound();
     const supabase = createAdminClient();
+    const plans = await getPlans();
     const [{ data: rows }, { data: accounts }, { data: users }, { data: events }] = await Promise.all([
       supabase.from("companies").select("*").order("created_at", { ascending: true }),
       supabase.from("accounts").select("company_id, account_name, status"),
@@ -49,6 +53,9 @@ export const companies = {
           blocked: info.blocked,
           blocked_reason: info.blocked_reason,
           trial_ends_at: info.trial_ends_at,
+          // Выключено у этой компании (без общих выключателей) и что вообще есть в её тарифе.
+          off: companyOff(c.settings),
+          plan_features: info.unlimited ? ALL_FEATURES : findPlan(plans, c.plan).features,
           subdomain: info.subdomain,
           security: { open: open.length, high: open.filter((e: any) => e.severity === "high").length },
           instagram: (accounts ?? []).filter((a: any) => a.company_id === c.id).map((a: any) => ({ name: a.account_name, status: a.status })),
@@ -106,6 +113,7 @@ export const overview = {
  *   plan { plan }      — сменить тариф: активный, новый 30-дневный период, счётчик сообщений с нуля
  *   extend { days }    — продлить оплаченный или пробный период
  *   messages { add } / { reset: true } — вернуть сообщения (вычесть из использованных) или обнулить счётчик
+ *   switch { key, on } — выключить или включить функцию у этой компании (lib/switches.ts)
  *   delete { confirm } — удалить компанию со всеми данными; confirm — точное название компании
  */
 export const action = {
@@ -172,6 +180,12 @@ export const action = {
           }
           break;
         }
+        case "switch": {
+          if (!isSwitch(body.key) || typeof body.on !== "boolean") return json({ error: "Неизвестная функция." }, 400);
+          await update({ settings: { ...(c.settings ?? {}), flags: { ...(c.settings?.flags ?? {}), [body.key]: body.on } } });
+          console.warn(`[platform] «${c.name}»: ${body.key} ${body.on ? "включено" : "выключено"}`);
+          break;
+        }
         case "delete": {
           if (String(body.confirm ?? "").trim() !== c.name) return json({ error: `Для удаления введите точное название: «${c.name}».` }, 400);
           await deleteCompany(c.id);
@@ -210,6 +224,7 @@ async function deleteCompany(companyId: string) {
   const { error } = await supabase.from("companies").delete().eq("id", companyId);
   if (error) throw new Error(error.message);
   invalidateAuthCache();
+  await deleteAccountMedia(accountIds);
 }
 
 /**
@@ -243,6 +258,26 @@ export const security = {
     const { error } = await q;
     if (error) return json({ error: error.message }, 500);
     return json({ ok: true });
+  },
+};
+
+/** Выключатели для всех компаний сразу (lib/switches.ts). */
+export const features = {
+  async GET(req: Request) {
+    if (!(await platformSession(req))) return notFound();
+    return json({ data: { off: await globalOff() } });
+  },
+  async POST(req: Request) {
+    if (!(await platformSession(req))) return notFound();
+    const body = await req.json().catch(() => ({}));
+    if (!isSwitch(body.key) || typeof body.on !== "boolean") return json({ error: "Неизвестная функция." }, 400);
+    try {
+      const off = await setGlobalSwitch(body.key, body.on);
+      console.warn(`[platform] у всех компаний: ${body.key} ${body.on ? "включено" : "выключено"}`);
+      return json({ data: { off } });
+    } catch (e: any) {
+      return json({ error: e?.message ?? "Не получилось." }, 500);
+    }
   },
 };
 
