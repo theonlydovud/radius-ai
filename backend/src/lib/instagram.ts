@@ -6,6 +6,7 @@ import { lockSession, replyAfterPause } from "./burst";
 import { replyToPending } from "./auto-reply";
 import { backendUrl, frontendUrl } from "./urls";
 import { accountCompany } from "./tenant";
+import { sleep } from "./background";
 import type { AuthCompany } from "./auth";
 import { aiSilent, notifyClientWaiting, pauseByHuman } from "./pause";
 import { attachMedia, parseMedia, pendingMedia, type IncomingMedia } from "./media";
@@ -272,7 +273,10 @@ export async function sendInstagramMessage(
   const host = isInstagramLoginToken(token) ? IG_GRAPH : FB_GRAPH;
   const sent: string[] = [];
   for (const part of splitMessage(text)) {
-    const { data: out, error } = await supabase.from("sent_messages").insert({ session_id: opts.sessionId, text: part }).select("id").single();
+    const record = () => supabase.from("sent_messages").insert({ session_id: opts.sessionId, text: part }).select("id").single();
+    let { data: out, error } = await record();
+    // Без этой записи своё echo не отличить от сообщения человека — пробуем ещё раз.
+    if (error) ({ data: out, error } = await record());
     if (error) console.error(`[ig] исходящее не записано: ${error.message}`);
     if (opts.canSend && !(await opts.canSend())) {
       // Не отправили — echo не будет. Иначе такой же текст от человека мы приняли бы за свой.
@@ -314,6 +318,8 @@ type IgAccount = { id: string; account_name: string; access_token: string; compa
 type IgEvent = {
   sender?: { id?: string };
   recipient?: { id?: string };
+  /** Когда сообщение отправлено (мс). */
+  timestamp?: number;
   message?: { mid?: string; text?: string; is_echo?: boolean; app_id?: string | number; attachments?: unknown[]; is_deleted?: boolean };
   [key: string]: unknown;
 };
@@ -390,7 +396,12 @@ export async function handleInstagramWebhook(body: any, fixedAccountId?: string)
         const ours = message.app_id !== undefined && String(message.app_id) === process.env.INSTAGRAM_APP_ID;
         const clientId = event.recipient?.id;
         if (!company || !flags?.human_pause || ours || !clientId || !message.mid || !firstTime(message.mid)) continue;
-        tasks.push(receiveHumanEcho(account, company, clientId, text, media, message).catch((e) => console.error(`[ig] echo: ${e?.message ?? e}`)));
+        // Ни текста, ни вложения — это не ответ клиенту, ИИ не останавливаем.
+        if (!text && !message.attachments?.length) {
+          console.log(`[ig] echo без содержания — паузы нет: ${describeEvent(event)}`);
+          continue;
+        }
+        tasks.push(receiveHumanEcho(account, company, clientId, text, media, message, event.timestamp).catch((e) => console.error(`[ig] echo: ${e?.message ?? e}`)));
         continue;
       }
       if (senderId === String(entry.id)) continue;
@@ -422,60 +433,128 @@ async function clientName(token: string, senderId: string) {
   return name;
 }
 
-const normText = (t: string) => t.replace(/\s+/g, " ").trim();
+/** Instagram может чуть изменить текст: пробелы, невидимые символы, вид эмодзи и букв. */
+const normText = (t: string) =>
+  t
+    .normalize("NFKC")
+    .replace(/[\u200B-\u200D\u2060\uFE0E\uFE0F\uFEFF]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
 const OWN_ECHO_MS = 10 * 60_000;
 
 /**
  * Это echo нашего сообщения (бот или CRM)? Сначала по id. Если echo обогнало ответ Meta или id не
  * совпал — по тексту: каждая наша отправка «забирает» ровно одно echo, поэтому такой же текст,
- * который человек напишет позже, своим уже не считается. Ошибка базы — исключение, а не «человек».
+ * который человек напишет позже, своим уже не считается. Если наше сообщение уходит прямо сейчас и
+ * его id ещё не записан, немного ждём id. Ошибка базы — исключение, а не «человек».
  */
 async function isOwnEcho(sessionId: string, mid: string, text: string) {
   const supabase = createAdminClient();
   const echoed_at = new Date().toISOString();
-  const byId = await supabase.from("sent_messages").update({ echoed_at }).eq("mid", mid).select("id");
-  if (byId.error) throw new Error(byId.error.message);
-  if (byId.data?.length) return true;
-  if (!text) return false;
+  for (let attempt = 0; ; attempt++) {
+    const byId = await supabase.from("sent_messages").update({ echoed_at }).eq("mid", mid).select("id");
+    if (byId.error) throw new Error(byId.error.message);
+    if (byId.data?.length) return true;
 
-  const { data, error } = await supabase
-    .from("sent_messages")
-    .select("id, text")
-    .eq("session_id", sessionId)
-    .is("echoed_at", null)
-    .gte("created_at", new Date(Date.now() - OWN_ECHO_MS).toISOString())
-    .order("created_at", { ascending: true });
-  if (error) throw new Error(error.message);
-  for (const row of (data ?? []) as { id: string; text: string }[]) {
-    if (normText(row.text) !== normText(text)) continue;
-    const { data: claimed } = await supabase.from("sent_messages").update({ echoed_at, mid }).eq("id", row.id).is("echoed_at", null).select("id");
-    if (claimed?.length) return true;
+    const { data, error } = await supabase
+      .from("sent_messages")
+      .select("id, text, mid, created_at")
+      .eq("session_id", sessionId)
+      .is("echoed_at", null)
+      .gte("created_at", new Date(Date.now() - OWN_ECHO_MS).toISOString())
+      .order("created_at", { ascending: true });
+    if (error) throw new Error(error.message);
+    const waiting = (data ?? []) as { id: string; text: string; mid: string | null; created_at: string }[];
+    for (const row of text ? waiting : []) {
+      if (normText(row.text) !== normText(text)) continue;
+      const { data: claimed } = await supabase.from("sent_messages").update({ echoed_at, mid }).eq("id", row.id).is("echoed_at", null).select("id");
+      if (claimed?.length) return true;
+    }
+    const sending = waiting.some((row) => !row.mid && Date.now() - Date.parse(row.created_at) < 30_000);
+    if (!sending || attempt >= 10) return false;
+    await sleep(300);
   }
-  return false;
+}
+
+/** Человек не успеет прочитать сообщение клиента и ответить быстрее. Автоответ Instagram приходит за 1–2 секунды. */
+const AUTO_REPLY_MS = 4000;
+/** Насколько запись о сообщении клиента может отстать от автоответа на него. */
+const DELIVERY_LAG_MS = 1500;
+/** Echo пришло с опозданием — по времени уже не понять, автоответ это или человек. */
+const FRESH_MS = 10_000;
+/** Человек недавно писал в этот чат — значит, он его и ведёт. */
+const HUMAN_ACTIVE_MS = 60 * 60_000;
+
+/**
+ * Автоответ Instagram (приветствие, «мгновенный ответ»)? Особой пометки у него нет, отличаем по скорости:
+ * ушёл почти сразу после сообщения клиента в чате, где человек сам не пишет. ИИ из-за него не замолкает.
+ */
+async function isAutoReply(session: any, sentAt: number | null) {
+  if (!sentAt || Date.now() - sentAt > FRESH_MS) return false;
+  if (aiSilent(session) || (session.last_human_at && Date.now() - Date.parse(session.last_human_at) < HUMAN_ACTIVE_MS)) return false;
+  const supabase = createAdminClient();
+  const latest = () => supabase.from("messages").select("sender, created_at").eq("session_id", session.id).order("created_at", { ascending: false }).limit(1);
+  const rightAfterClient = async () => {
+    const { data } = await latest().eq("sender", "user");
+    if (!data?.length) return false;
+    const gap = sentAt - Date.parse(data[0].created_at);
+    return gap > -DELIVERY_LAG_MS && gap < AUTO_REPLY_MS;
+  };
+  if (await rightAfterClient()) return true;
+  // Клиент ждёт ответа, и ИИ, возможно, уже его готовит: это человек, паузу включаем сразу.
+  if ((await latest()).data?.[0]?.sender === "user") return false;
+  // Echo автоответа могло обогнать само сообщение клиента. Ждать безопасно: отвечать ИИ сейчас не на что.
+  await sleep(2000);
+  return rightAfterClient();
 }
 
 /**
- * Клиенту ответил человек прямо из Instagram или Meta Business Suite: бот в этом чате сразу замолкает
- * (ответ, который он готовил, не уйдёт), сообщение попадает в историю. В «Знания» отсюда ничего не
+ * Клиенту написали с нашего аккаунта. Если это человек (приложение Instagram, Meta Business Suite),
+ * бот в этом чате сразу замолкает, ответ, который он готовил, не уйдёт, а сообщение попадает в историю.
+ * Свои сообщения (бот, CRM) и автоответы Instagram паузу не включают. В «Знания» отсюда ничего не
  * пишется: предложения собирает lib/learning.ts, а добавляет их только руководитель.
  */
-async function receiveHumanEcho(account: IgAccount, company: AuthCompany, clientId: string, text: string, media: IncomingMedia[], message: NonNullable<IgEvent["message"]>) {
+async function receiveHumanEcho(
+  account: IgAccount,
+  company: AuthCompany,
+  clientId: string,
+  text: string,
+  media: IncomingMedia[],
+  message: NonNullable<IgEvent["message"]>,
+  timestamp?: number
+) {
   const supabase = createAdminClient();
+  const tag = `[ig:${account.id.slice(0, 8)}]`;
   const mid = message.mid!;
+  // Время из Meta — в миллисекундах; на случай секунд переводим.
+  const sentAt = typeof timestamp === "number" && timestamp > 0 ? (timestamp < 1e12 ? timestamp * 1000 : timestamp) : null;
   const session = await getOrCreateSession(supabase, account.id, clientId, () => clientName(account.access_token, clientId));
   if (!session) throw new Error("диалог не найден и не создан");
 
   // Повтор доставки: это сообщение уже учтено, отсчёт паузы заново не начинаем.
   const { data: dup } = await supabase.from("messages").select("id").eq("session_id", session.id).eq("external_id", mid).limit(1);
-  if (dup?.length || (await isOwnEcho(session.id, mid, text))) return;
+  if (dup?.length) return;
+  if (await isOwnEcho(session.id, mid, text)) return console.log(`${tag} echo своего сообщения — паузы нет`);
+  if (await isAutoReply(session, sentAt)) {
+    // Запоминаем id, чтобы повтор доставки не приняли за человека. В историю не пишем: автоответ — не ответ
+    // на вопрос, иначе ИИ решил бы, что клиенту уже ответили.
+    await supabase.from("sent_messages").insert({ session_id: session.id, text, mid, echoed_at: new Date().toISOString() });
+    return console.log(`${tag} автоответ Instagram (сразу после сообщения клиента) — паузы нет`);
+  }
 
-  await pauseByHuman(session, company, "instagram");
-  // app_id в логе: по нему видно, что присылает Meta из приложения Instagram и из Business Suite.
-  console.log(`[ig:${account.id.slice(0, 8)}] клиенту ответил человек из Instagram — бот на паузе (app_id: ${message.app_id ?? "нет"})`);
+  // Echo старого сообщения: отсчёт от него уже прошёл. Сохраняем в историю на своё место, паузу не включаем.
+  const late = sentAt !== null && Date.now() - sentAt > company.settings.pause.minutes * 60_000;
+  if (!late) await pauseByHuman(session, company, "instagram");
+  // app_id и опоздание в логе: по ним видно, что присылает Meta из приложения Instagram и из Business Suite.
+  const lag = sentAt ? `${Math.round((Date.now() - sentAt) / 1000)} с` : "неизвестно";
+  console.log(
+    `${tag} клиенту ${clientId} написал человек из Instagram — ${late ? "сообщение старое, паузы нет" : "ИИ на паузе"} ` +
+      `(app_id: ${message.app_id ?? "нет"}, текст: ${text.length} симв., вложений: ${message.attachments?.length ?? 0}, задержка echo: ${lag})`
+  );
 
   const { data: inserted, error } = await supabase
     .from("messages")
-    .insert({ session_id: session.id, sender: "manager", source: "instagram", text: text || (media.length ? "" : "[вложение]"), external_id: mid, ...(media.length ? { media: pendingMedia(media) } : {}) })
+    .insert({ session_id: session.id, sender: "manager", source: "instagram", text: text || (media.length ? "" : "[вложение]"), external_id: mid, ...(media.length ? { media: pendingMedia(media) } : {}), ...(late ? { created_at: new Date(sentAt!).toISOString() } : {}) })
     .select("id")
     .single();
   if (error) {
@@ -519,7 +598,7 @@ async function receiveInstagramMessage(account: IgAccount, company: AuthCompany 
     console.log(`${tag} диалог у человека — ИИ не отвечает`);
     const said = await full;
     await check(said);
-    if (company && session.status !== "manager_takeover") await notifyClientWaiting(session, company, said);
+    if (company && session.status !== "manager_takeover") await notifyClientWaiting(session.id, company, said);
     return;
   }
 

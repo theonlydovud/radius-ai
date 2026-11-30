@@ -62,8 +62,8 @@ export async function PUT(req: Request, ctx: RouteContext) {
   }
 
   // Выключатели функций (flags) здесь не сохраняются: их меняет только владелец платформы (routes/platform.ts).
-  const { flags: _flags, ...next } = normalizeSettings({
-    pause: { ...current.pause, ...(body.pause ?? {}) },
+  const { flags: _flags, pause, ...next } = normalizeSettings({
+    soft_pause: { ...current.pause, ...(body.pause ?? {}) },
     template: current.template,
     stages,
     lost_reasons: body.lost_reasons ?? current.lost_reasons,
@@ -86,14 +86,15 @@ export async function PUT(req: Request, ctx: RouteContext) {
     if (company.staff_count < 2) return bad("Контроль сроков нужен, когда в кабинете 2 и больше сотрудников.");
   }
 
+  // Паузу сохраняем, только если её меняли: иначе значение по умолчанию закрепилось бы за компанией навсегда.
   // Остальное в settings (например, свой ключ Gemini — ai) не трогаем.
-  const { error } = await supabase.from("companies").update({ settings: { ...(row?.settings ?? {}), ...next } }).eq("id", company.id);
+  const { error } = await supabase.from("companies").update({ settings: { ...(row?.settings ?? {}), ...next, ...(body.pause ? { soft_pause: pause } : {}) } }).eq("id", company.id);
   if (error) {
     const hint = /settings/.test(error.message) ? " Выполните migration-deals.sql в Supabase." : "";
     return Response.json({ error: error.message + hint }, { status: 500 });
   }
   invalidateAuthCache();
   return Response.json({
-    data: { settings: effectiveSettings({ ...next, flags }, company), deal_available: company.features.deal, deadlines_available: company.features.lead_transfer && company.staff_count >= 2 },
+    data: { settings: effectiveSettings({ ...next, flags, pause }, company), deal_available: company.features.deal, deadlines_available: company.features.lead_transfer && company.staff_count >= 2 },
   });
 }

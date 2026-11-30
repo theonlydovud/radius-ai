@@ -12,7 +12,7 @@ import { t } from "@/lib/i18n";
 /** «Настройки»: сколько минут человек должен молчать, чтобы ИИ продолжил переписку. */
 export function PauseSettingsCard() {
   const { company, updateSettings } = useCurrentUser();
-  const saved = company.settings?.pause?.minutes ?? 5;
+  const saved = company.settings?.pause?.minutes ?? 10;
   const [minutes, setMinutes] = useState(String(saved));
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);

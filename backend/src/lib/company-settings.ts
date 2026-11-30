@@ -167,7 +167,7 @@ export function applyTemplate(current: CompanySettings, template: Template): Com
 
 export const DEFAULT_SETTINGS: CompanySettings = {
   flags: { human_pause: true, media: true, learning: true, mcp: true },
-  pause: { minutes: 5 },
+  pause: { minutes: 10 },
   deal: {
     enabled: false,
     type_label: "Вид сделки",
@@ -244,7 +244,9 @@ export function normalizeSettings(raw: any): CompanySettings {
 
   return {
     flags: Object.fromEntries(FLAGS.map((f) => [f, raw?.flags?.[f] !== false])) as Record<Flag, boolean>,
-    pause: { minutes: num(raw?.pause?.minutes, d.pause.minutes, 1, 60) },
+    // Ключ soft_pause, а не pause: в pause у части компаний сохранились прежние 5 минут по умолчанию,
+    // которые они сами не выбирали.
+    pause: { minutes: num(raw?.soft_pause?.minutes, d.pause.minutes, 1, 60) },
     template,
     stages,
     lost_reasons,

@@ -6,9 +6,10 @@ import { frontendUrl } from "./urls";
 
 /**
  * Когда ИИ молчит в чате:
- *   мягкая пауза (флаг human_pause) — человек ответил клиенту из CRM или Instagram. Статус остаётся
+ *   мягкая пауза (флаг human_pause) — её включает ТОЛЬКО сообщение человека клиенту (из CRM или
+ *     Instagram, см. receiveHumanEcho в instagram.ts). Сообщения клиента её не включают и не продлевают. Статус остаётся
  *     ai_active, ИИ молчит до pause_until: N минут после ПОСЛЕДНЕГО сообщения человека
- *     (settings.pause.minutes). Сообщения клиента срок не меняют. Что ИИ делает потом — lib/pause-end.ts;
+ *     (settings.pause.minutes). Что ИИ делает потом — lib/pause-end.ts;
  *   «Перехватить диалог» — status = manager_takeover: ИИ молчит, пока не нажмут «Вернуть ИИ».
  */
 
@@ -85,10 +86,23 @@ export async function botMayWrite(sessionId: string, humanAt?: string | null) {
 /** Не чаще раза в 10 минут на чат: пока человек сам ведёт переписку, уведомление на каждый ответ клиента только мешает. */
 const NOTIFY_GAP_MS = 10 * 60_000;
 
-/** Клиент написал во время мягкой паузы: ответственному менеджеру, иначе руководителю, иначе в группу заявок. */
-export async function notifyClientWaiting(session: any, company: AuthCompany, text: string) {
+/**
+ * Клиент написал во время мягкой паузы: ответственному менеджеру, иначе руководителю, иначе в группу заявок.
+ * Только если пауза идёт прямо сейчас и её включило сообщение человека. Само это сообщение показываем:
+ * без него кажется, что ИИ замолчал из-за клиента.
+ */
+export async function notifyClientWaiting(sessionId: string, company: AuthCompany, text: string) {
   try {
     const supabase = createAdminClient();
+    // Заново из базы: пока расшифровывалось голосовое, пауза могла закончиться.
+    const [{ data: session }, { data: human }] = await Promise.all([
+      supabase.from("chat_sessions").select("*").eq("id", sessionId).maybeSingle(),
+      supabase.from("messages").select("*").eq("session_id", sessionId).eq("sender", "manager").order("created_at", { ascending: false }).limit(1),
+    ]);
+    const cause = human?.[0];
+    if (!session || session.status !== "ai_active" || !aiSilent(session)) return;
+    if (!cause) return console.error(`[pause] диалог ${sessionId.slice(0, 8)}: пауза есть, а сообщения человека нет — уведомление не отправлено`);
+
     const { data: claimed } = await supabase
       .from("chat_sessions")
       .update({ pause_notified_at: new Date().toISOString() })
@@ -105,13 +119,17 @@ export async function notifyClientWaiting(session: any, company: AuthCompany, te
       .order("created_at", { ascending: false })
       .limit(1);
     const lead: any = leads?.[0];
+    const at = new Intl.DateTimeFormat("ru-RU", { timeZone: company.settings.work.tz, hour: "2-digit", minute: "2-digit" }).format(new Date(cause.created_at));
+    const from = cause.source === "crm" ? `из CRM${cause.author ? ` (${cause.author})` : ""}` : "из Instagram";
     const html = [
       "💬 <b>Клиент ответил, ИИ на паузе</b>",
       `👤 ${escapeHtml(session.client_name || "Клиент")}`,
       text ? `<i>${escapeHtml(text.slice(0, 300))}</i>` : "",
-      `Если вы не ответите, ИИ ответит сам примерно через ${Math.max(1, Math.ceil((Date.parse(session.pause_until) - Date.now()) / 60_000))} мин.`,
+      `Если вы не ответите, ИИ ответит сам через ~${Math.max(1, Math.ceil((Date.parse(session.pause_until) - Date.now()) / 60_000))} мин.`,
+      "",
+      `⏸ Причина паузы: в ${at} клиенту написали ${escapeHtml(from)}${cause.text ? `: «${escapeHtml(cause.text.slice(0, 150))}»` : ""}`,
     ]
-      .filter(Boolean)
+      .filter((line, i) => line || i === 4)
       .join("\n");
     const button = {
       text: "Открыть чат",
