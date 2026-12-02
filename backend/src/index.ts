@@ -47,6 +47,7 @@ import * as webhooksInstagramAccount from "./routes/webhooks-instagram-account";
 import * as mcp from "./routes/mcp";
 import * as mcpOauth from "./routes/mcp-oauth";
 import * as learning from "./routes/learning";
+import * as files from "./routes/files";
 import * as aiVersions from "./routes/ai-versions";
 
 /**
@@ -108,6 +109,8 @@ function leadsAllowed(method: string, path: string) {
   // Ответить клиенту из чата заявки (только в своих диалогах — проверяет routes/messages.ts).
   if (method === "POST" && (path === "/api/messages" || path === "/api/messages/resume")) return true;
   if (method === "POST" && path === "/api/leads") return true;
+  // Файлы заявок: загрузить и открыть (в чьих заявках — проверяет routes/files.ts и PATCH заявки).
+  if ((method === "POST" && path === "/api/files") || (method === "GET" && /^\/api\/files\/[^/]+\/[^/]+$/.test(path))) return true;
   return method === "PATCH" && /^\/api\/leads\/[^/]+$/.test(path) && path !== "/api/leads/stats";
 }
 
@@ -200,6 +203,8 @@ mount("/api/leads/:id", leadsId);
 mount("/api/messages", messages);
 mount("/api/messages/resume", messages.resume);
 mount("/api/learning", learning);
+mount("/api/files", files);
+mount("/api/files/:leadId/:fileId", files);
 mount("/api/ai-versions", aiVersions);
 mount("/api/mcp-connect", mcpOauth.connect);
 mount("/api/mcp-connections", mcpOauth.connections);

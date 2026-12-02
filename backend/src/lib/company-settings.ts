@@ -99,9 +99,10 @@ const DEFAULT_TERMS: Terms = { lead: "request", manager: "manager", amount: "amo
  *   human_pause — бот молчит, когда клиенту ответил человек;
  *   media       — голосовые и картинки;
  *   learning    — «Обучение» на ответах человека;
- *   mcp         — подключение Claude.
+ *   mcp         — подключение Claude;
+ *   files       — файлы в заявках и в ИИ-ассистенте.
  */
-export const FLAGS = ["human_pause", "media", "learning", "mcp"] as const;
+export const FLAGS = ["human_pause", "media", "learning", "mcp", "files"] as const;
 export type Flag = (typeof FLAGS)[number];
 
 export type CompanySettings = {
@@ -166,7 +167,7 @@ export function applyTemplate(current: CompanySettings, template: Template): Com
 }
 
 export const DEFAULT_SETTINGS: CompanySettings = {
-  flags: { human_pause: true, media: true, learning: true, mcp: true },
+  flags: { human_pause: true, media: true, learning: true, mcp: true, files: true },
   pause: { minutes: 10 },
   deal: {
     enabled: false,

@@ -28,7 +28,7 @@ export type Terms = {
 
 export type CompanySettings = {
   /** Функции, включённые кабинету владельцем платформы. */
-  flags?: { human_pause: boolean; media: boolean; learning: boolean; mcp: boolean };
+  flags?: { human_pause: boolean; media: boolean; learning: boolean; mcp: boolean; files: boolean };
   /** Сколько минут человек должен молчать, чтобы ИИ продолжил. */
   pause?: { minutes: number };
   deal: DealSettings;

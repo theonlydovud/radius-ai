@@ -35,6 +35,8 @@ export type SessionCompany = {
   features?: Partial<Record<Feature, boolean>>;
   /** Функции, которые выключил владелец платформы. */
   off?: string[];
+  /** Хранилище файлов заявок подключено на сервере. */
+  files_storage?: boolean;
   usage?: {
     messages_used: number;
     messages_limit: number | null;

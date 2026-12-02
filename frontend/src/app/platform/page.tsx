@@ -551,12 +551,13 @@ function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwit
 type Feature = { key: string; name: string; off: string };
 const FEATURE_GROUPS: { title: string; hint?: string; items: Feature[] }[] = [
   {
-    title: "Бот и Claude",
+    title: "Бот, Claude и файлы",
     items: [
       { key: "human_pause", name: "Мягкая пауза", off: "Бот не заметит ответ человека из Instagram. Ответ из CRM перехватит диалог до «Вернуть ИИ»." },
       { key: "media", name: "Голос и картинки", off: "Бот читает только текст. Сообщения без текста он пропускает." },
       { key: "learning", name: "Обучение", off: "Раздел скрыт, ночного разбора нет. Предложения сохраняются." },
       { key: "mcp", name: "Claude", off: "Подключить Claude нельзя, уже подключённые приложения не работают." },
+      { key: "files", name: "Файлы", off: "Нельзя прикреплять файлы к заявкам и отправлять их ассистенту. Уже прикреплённые открываются." },
     ],
   },
   {

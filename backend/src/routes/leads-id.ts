@@ -1,4 +1,5 @@
 import { closedError } from "../lib/switches";
+import { FilesError, leadFiles, MAX_FILES_PER_LEAD, readReceipts } from "../lib/files";
 import { createAdminClient } from "../lib/supabase/server";
 import { fetchLead, leadControl } from "../lib/leads";
 import { hasStage, isValidLostReason } from "../lib/company-settings";
@@ -19,6 +20,7 @@ const NOT_CLOSED = { closed_at: null, closed_by: null, lost_reason: null, lost_c
  *   { next_contact: { date: "YYYY-MM-DD", note } | null } — «Следующий контакт»
  *   { manager_id: id | null }                          — сменить ответственного (тариф с передачей заявок)
  *   { kind: "client" | "partner" }                     — бот ошибся с типом: клиент ↔ партнёр (водитель)
+ *   { files_add: [квитанция], files_remove: [id] }      — прикрепить или убрать файлы (routes/files.ts)
  * deal = { deal_type, deal_price, deal_cost, deal_currency }.
  * Менеджер работает только со своими заявками; «кто закрыл» — всегда он сам.
  * Время каждой смены статуса пишется в журнал и в status_changed_at.
@@ -57,6 +59,23 @@ export async function PATCH(req: Request, { params, auth }: RouteContext) {
     const { error } = await supabase.from("leads").update(updates).eq("id", lead.id).eq("company_id", company.id);
     if (error) return Response.json({ error: /kind/.test(error.message) ? `${error.message} Выполните migration-partners.sql в Supabase.` : error.message }, { status: 500 });
     return Response.json({ data: await fetchLead(supabase, lead.id, company.id, { control: leadControl(settings), showMargin: auth?.role === "owner" }) });
+  }
+
+  // Файлы
+  if (body.files_add !== undefined || body.files_remove !== undefined) {
+    if (!company.settings.flags.files) return bad("Файлы сейчас отключены администрацией DexaAI.", 403);
+    const remove = new Set(Array.isArray(body.files_remove) ? body.files_remove.map(String) : []);
+    let added;
+    try {
+      added = readReceipts(company.id, body.files_add);
+    } catch (e: any) {
+      return bad(e instanceof FilesError ? e.message : "Файл не найден, загрузите его ещё раз.");
+    }
+    const kept = leadFiles(lead).filter((f) => !remove.has(f.id));
+    // Один и тот же файл дважды (повтор запроса, двойное нажатие) не задваиваем.
+    const files = [...new Map([...kept, ...added].map((f) => [f.id, f])).values()];
+    if (files.length > MAX_FILES_PER_LEAD) return bad(`В заявке не больше ${MAX_FILES_PER_LEAD} файлов.`);
+    updates.collected_data = { ...(lead.collected_data ?? {}), files };
   }
 
   // Ответственный

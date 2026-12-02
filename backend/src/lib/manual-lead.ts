@@ -3,10 +3,12 @@ import { fetchLead } from "./leads";
 import { assignNextManager } from "./managers";
 import type { AuthUser } from "./auth";
 import { ownsAccount } from "./tenant";
+import { FilesError, readReceipts } from "./files";
 
 /**
  * Заявка вручную — из формы «Новая заявка» и от ИИ-ассистента.
- *   { client_name, client_phone, origin_city?, destination_city?, weight?, cargo_type?, request?, note?, manager_id?, account_id? }
+ *   { client_name, client_phone, origin_city?, destination_city?, weight?, cargo_type?, request?, note?, files?, manager_id?, account_id? }
+ * files — квитанции загруженных файлов (routes/files.ts).
  * Менеджер создаёт заявку только себе — она сразу «В работе».
  * Руководитель и супер-админ выбирают ответственного: id менеджера, "auto" — следующий
  * по очереди, null — без ответственного. Такая заявка — «Новая».
@@ -48,6 +50,16 @@ export async function createManualLead(
     manager_id = m.id;
   }
 
+  let files: ReturnType<typeof readReceipts> = [];
+  if (Array.isArray(body.files) && body.files.length) {
+    if (!auth.company.settings.flags.files) return { error: "Файлы сейчас отключены администрацией DexaAI.", status: 403 };
+    try {
+      files = readReceipts(company, body.files);
+    } catch (e: any) {
+      return { error: e instanceof FilesError ? e.message : "Файл не найден, загрузите его ещё раз.", status: 400 };
+    }
+  }
+
   const collected_data = Object.fromEntries(
     Object.entries({
       origin_city: field(body.origin_city, 60),
@@ -60,6 +72,7 @@ export async function createManualLead(
       created_by: field(body.created_by, 100) ?? auth.name,
       // Аккаунт, выбранный в панели при создании: заявка видна в его разделе.
       account_id: (await ownsAccount(company, body.account_id)) ? (body.account_id as string) : undefined,
+      files: files.length ? files : undefined,
     }).filter(([, v]) => v !== undefined)
   );
 

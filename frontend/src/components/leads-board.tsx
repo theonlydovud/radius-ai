@@ -17,6 +17,7 @@ import { hasFeature, isSolo, useCurrentUser } from "@/components/current-user";
 import { hasStage, leadFlow, lostReasonLabel, managerOne, money, offerButtonLabel, partnerLabel, partnersOn, partnersTitle, STATUS_LABEL, STATUS_VARIANT } from "@/lib/lead-meta";
 import { Trash2, Truck } from "lucide-react";
 import { DealDialog, isOverdue, LeadControlInfo, NextContactDialog, OverdueBadges } from "@/components/lead-control";
+import { LeadFiles } from "@/components/attachments";
 import { HandCoins } from "lucide-react";
 import { cn, dayEndISO, dayStartISO, formatDate } from "@/lib/utils";
 import type { Lead } from "@/types";
@@ -381,6 +382,7 @@ export function LeadsBoard({
 
                 {d?.note && <p className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-amber-50/60 px-3 py-1.5 text-xs text-slate-700">💬 {d.note}</p>}
                 <LeadControlInfo lead={lead} closed={isClosed(lead)} onEditDeal={() => setDealFor({ lead, mode: "edit" })} onNextContact={() => setContactFor(lead)} />
+                <LeadFiles lead={lead} onPatch={(body) => patchLead(lead, body)} className="mt-2" />
                 {(isClosed(lead) || (lead.taken_by && lead.taken_at)) && (
                   <p className="mt-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs text-slate-600">
                     {isClosed(lead) &&
@@ -440,6 +442,7 @@ export function LeadsBoard({
                       <p className="whitespace-pre-wrap break-words rounded-lg bg-amber-50/60 px-2.5 py-1.5 text-xs text-slate-700">💬 {lead.collected_data.note}</p>
                     )}
                     <LeadControlInfo lead={lead} closed={isClosed(lead)} onEditDeal={() => setDealFor({ lead, mode: "edit" })} onNextContact={() => setContactFor(lead)} />
+                    <LeadFiles lead={lead} onPatch={(body) => patchLead(lead, body)} />
                   </div>
 
                   <div className={transfer ? "space-y-1" : "hidden"}>

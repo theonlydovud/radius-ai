@@ -6,6 +6,7 @@ import { buildLeadStats, fetchLead, fetchLeads, STATUS_GROUPS } from "./leads";
 import { BUILTIN_LOST_REASONS } from "./company-settings";
 import { createManualLead } from "./manual-lead";
 import type { AuthUser } from "./auth";
+import { fileParts, type AssistantFile } from "./office-text";
 
 /**
  * ИИ-ассистент панели руководителя. Понимает просьбы вроде
@@ -261,7 +262,7 @@ async function runTool(name: string, args: Record<string, any>, ctx: Ctx): Promi
 // Диалог
 // ---------------------------------------------------------------------
 
-export async function runAssistant(auth: AuthUser, history: AssistantMessage[], message: string, accountId: string | null) {
+export async function runAssistant(auth: AuthUser, history: AssistantMessage[], message: string, accountId: string | null, files: AssistantFile[] = []) {
   const supabase = createAdminClient();
   const { data: managers } = await supabase.from("managers").select("id, name, is_active").eq("company_id", auth.company.id).order("sort_order", { ascending: true });
   const ctx: Ctx = { auth, accountId, managers: (managers ?? []) as Ctx["managers"], actions: [] };
@@ -284,6 +285,7 @@ export async function runAssistant(auth: AuthUser, history: AssistantMessage[], 
 - Имена менеджеров могут быть написаны латиницей или с ошибкой (Xurshid, Jasur, Хуршиду) — сопоставь с точным именем из списка.
 - Заявку создавай, даже если нет телефона или имени клиента; в ответе коротко скажи, чего не хватает.
 - Для «не продано» нужна причина; если её нет — спроси.
+- Пользователь может приложить файлы (фото, PDF, Word, Excel). Бери данные из них, например чтобы создать заявку по накладной. Файлы не сохраняются: в следующих сообщениях их уже нет, поэтому важное из них называй в ответе.
 - Отвечай коротко, по делу, на языке пользователя (русский, узбекский или английский). Карточки с заявками и цифрами интерфейс покажет сам — не пересказывай их целиком, дай вывод в 1–3 предложениях.`;
 
   const own = await companyAi(auth.company.id);
@@ -297,7 +299,7 @@ export async function runAssistant(auth: AuthUser, history: AssistantMessage[], 
     .filter((m) => m.text?.trim())
     .slice(-12)
     .map((m): Content => ({ role: m.role, parts: [{ text: m.text }] }));
-  contents.push({ role: "user", parts: [{ text: message }] });
+  contents.push({ role: "user", parts: [{ text: message || "Посмотри файл." }, ...files.flatMap(fileParts)] });
 
   let response = (await withRetry(() => model.generateContent({ contents }))).response;
   for (let step = 0; step < MAX_STEPS; step++) {

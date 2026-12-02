@@ -149,7 +149,7 @@ export async function fetchLeads(supabase: any, filters: LeadFilters, view: Lead
     // «фура ташкент» — все слова должны найтись (в любом порядке, без учёта регистра).
     const words = filters.search.toLowerCase().split(/\s+/).filter(Boolean);
     leads = leads.filter((l) => {
-      const hay = [l.client_name, l.client_phone, ...Object.values(l.collected_data ?? {})].filter(Boolean).join(" ").toLowerCase();
+      const hay = [l.client_name, l.client_phone, ...Object.values(l.collected_data ?? {})].filter((v) => typeof v === "string" && v).join(" ").toLowerCase();
       return words.every((w) => hay.includes(w));
     });
   }

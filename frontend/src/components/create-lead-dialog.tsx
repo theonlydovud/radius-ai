@@ -4,6 +4,7 @@ import { newLeadLabel } from "@/lib/lead-meta";
 import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { hasFeature, useCurrentUser } from "@/components/current-user";
+import { AttachButton, UploadList, useLeadFilesEnabled, useUploads } from "@/components/attachments";
 import { useAccountId } from "@/components/account-switcher";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -35,6 +36,8 @@ export function CreateLeadButton({ onCreated, className }: { onCreated: () => vo
   const [error, setError] = useState("");
 
   const allowed = hasFeature(company, "manual_leads");
+  const uploads = useUploads();
+  const filesEnabled = useLeadFilesEnabled();
   const set = (key: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm((f) => ({ ...f, [key]: e.target.value }));
 
@@ -47,7 +50,7 @@ export function CreateLeadButton({ onCreated, className }: { onCreated: () => vo
       const res = await fetch("/api/leads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, manager_id: canAssign ? (assignee === NONE ? null : assignee) : undefined, account_id: accountId ?? undefined }),
+        body: JSON.stringify({ ...form, files: uploads.receipts, manager_id: canAssign ? (assignee === NONE ? null : assignee) : undefined, account_id: accountId ?? undefined }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -56,6 +59,7 @@ export function CreateLeadButton({ onCreated, className }: { onCreated: () => vo
       }
       setOpen(false);
       setForm(EMPTY);
+      uploads.reset();
       setAssignee(AUTO);
       onCreated();
     } catch {
@@ -149,6 +153,12 @@ export function CreateLeadButton({ onCreated, className }: { onCreated: () => vo
             <div className="space-y-1.5">
               <Label htmlFor="cl-note">{t("Комментарий")}</Label>
               <Textarea id="cl-note" value={form.note} onChange={set("note")} className="min-h-[64px]" placeholder={t("Откуда клиент, что важно знать")} />
+              {filesEnabled && (
+                <>
+                  <UploadList items={uploads.items} onRemove={uploads.remove} />
+                  <AttachButton onFiles={uploads.add} />
+                </>
+              )}
             </div>
 
             {error && <p className="text-xs text-red-600">{error}</p>}
@@ -157,7 +167,7 @@ export function CreateLeadButton({ onCreated, className }: { onCreated: () => vo
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setOpen(false)}>
               {t("Отмена")}</Button>
-            <Button size="sm" type="submit" form="create-lead" disabled={saving || !form.client_name.trim() || !form.client_phone.trim()}>
+            <Button size="sm" type="submit" form="create-lead" disabled={saving || uploads.busy || !form.client_name.trim() || !form.client_phone.trim()}>
               {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               {t("Создать заявку")}</Button>
           </DialogFooter>

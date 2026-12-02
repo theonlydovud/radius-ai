@@ -118,6 +118,16 @@ export interface Manager {
   telegram_id?: number | null;
 }
 
+/** Файл, прикреплённый к заявке (хранится в Telegram, открывается через /api/files). */
+export interface LeadFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  by?: string;
+  at?: string;
+}
+
 export interface LeadCollectedData {
   origin_city?: string;
   destination_city?: string;
@@ -132,7 +142,9 @@ export interface LeadCollectedData {
   note?: string;
   /** Кто создал заявку вручную; нет — собрал ИИ. */
   created_by?: string;
-  [key: string]: string | undefined;
+  /** Прикреплённые файлы. */
+  files?: LeadFile[];
+  [key: string]: string | LeadFile[] | undefined;
 }
 
 export interface Lead {

@@ -3,7 +3,9 @@
 import { isGenericLead, LeadRequest } from "@/components/lead-request";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Loader2, MapPin, Mic, Package, Phone, SendHorizontal, Sparkles, Square, Trash2, UserRound } from "lucide-react";
+import { ArrowUpRight, FileText, Loader2, MapPin, Mic, Package, Phone, SendHorizontal, Sparkles, Square, Trash2, UserRound, X } from "lucide-react";
+import { AttachButton, useFilesEnabled } from "@/components/attachments";
+import { formatSize, MAX_FILE_BYTES, prepareFile, tooBig } from "@/lib/upload";
 import { useAccountId } from "@/components/account-switcher";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +18,7 @@ import type { Lead } from "@/types";
  * ИИ-ассистент панели руководителя: текстом или голосом.
  * «Отправь заявку Хуршиду, груз из Ташкента в Поти, 50 тонн шёлка», «Покажи статистику за прошлую неделю».
  * Ответ — текст + карточки действий (заявка, статистика, список). История живёт в этой вкладке браузера.
+ * Файлы (фото, PDF, Word, Excel) уходят в ИИ вместе с сообщением и нигде не сохраняются.
  */
 
 type Action =
@@ -197,6 +200,9 @@ export default function AssistantPage() {
   const [transcribing, setTranscribing] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState("");
+  // Файлы к следующему сообщению: вместе — до 4,5 МБ.
+  const [files, setFiles] = useState<File[]>([]);
+  const filesEnabled = useFilesEnabled();
   const recorder = useRef<MediaRecorder | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -221,16 +227,28 @@ export default function AssistantPage() {
   const send = useCallback(
     async (text: string) => {
       const message = text.trim();
-      if (!message || busy) return;
+      const attached = files;
+      if ((!message && !attached.length) || busy) return;
       const history = messages.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text }));
-      setMessages((prev) => [...prev, { role: "user", text: message }]);
+      // В истории остаются только названия: сами файлы нигде не хранятся.
+      const shown = [message, ...attached.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
+      setMessages((prev) => [...prev, { role: "user", text: shown }]);
       setInput("");
+      setFiles([]);
       setBusy(true);
       try {
+        const payload = JSON.stringify({ message, history, account_id: accountId ?? null });
+        let body: BodyInit = payload;
+        if (attached.length) {
+          const form = new FormData();
+          form.set("payload", payload);
+          for (const f of attached) form.append("files", f);
+          body = form;
+        }
         const res = await fetch("/api/assistant", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message, history, account_id: accountId ?? null }),
+          ...(attached.length ? {} : { headers: { "Content-Type": "application/json" } }),
+          body,
         });
         const json = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(json.error ?? t("Ассистент не смог ответить. Попробуйте ещё раз."));
@@ -241,8 +259,18 @@ export default function AssistantPage() {
         setBusy(false);
       }
     },
-    [busy, messages, accountId]
+    [busy, messages, accountId, files]
   );
+
+  async function attach(picked: File[]) {
+    setVoiceError("");
+    const ready = await Promise.all(picked.map(prepareFile));
+    const big = ready.find((f) => f.size > MAX_FILE_BYTES);
+    if (big) return setVoiceError(tooBig(big));
+    const next = [...files, ...ready].slice(0, 5);
+    if (next.reduce((n, f) => n + f.size, 0) > MAX_FILE_BYTES) return setVoiceError(t("Файлы вместе больше 4,5 МБ — отправьте их по очереди."));
+    setFiles(next);
+  }
 
   // Запись голоса: нажали — пишем, нажали ещё раз (или прошла минута) — расшифровываем и отправляем.
   async function toggleRecording() {
@@ -383,6 +411,20 @@ export default function AssistantPage() {
         )}
       </div>
 
+      {files.length > 0 && (
+        <ul className="mt-3 flex flex-wrap gap-1.5">
+          {files.map((f, i) => (
+            <li key={i} className="flex max-w-[16rem] items-center gap-1.5 rounded-lg bg-slate-100 px-2 py-1 text-xs text-slate-700">
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{f.name}</span>
+              <span className="shrink-0 text-slate-400">{formatSize(f.size)}</span>
+              <button type="button" onClick={() => setFiles((prev) => prev.filter((_, j) => j !== i))} aria-label={t("Убрать")} className="text-slate-400 hover:text-red-500">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <form
         className="mt-3"
         onSubmit={(e) => {
@@ -405,6 +447,7 @@ export default function AssistantPage() {
             disabled={recording || transcribing}
             className="max-h-40 min-h-[40px] flex-1 resize-none bg-transparent px-2 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
+          {filesEnabled && <AttachButton onFiles={attach} disabled={busy || recording || files.length >= 5} label={false} className="h-10 shrink-0 justify-center px-2" />}
           <button
             type="button"
             onClick={toggleRecording}
@@ -419,7 +462,7 @@ export default function AssistantPage() {
             {transcribing ? <Loader2 className="h-4 w-4 animate-spin" /> : recording ? <Square className="h-4 w-4 fill-current" /> : <Mic className="h-4 w-4" />}
             {recording && <span className="tabular-nums">0:{String(seconds).padStart(2, "0")}</span>}
           </button>
-          <Button type="submit" size="icon" className="h-10 w-10 shrink-0 rounded-xl" disabled={!input.trim() || busy || recording} aria-label={t("Отправить")}>
+          <Button type="submit" size="icon" className="h-10 w-10 shrink-0 rounded-xl" disabled={(!input.trim() && !files.length) || busy || recording} aria-label={t("Отправить")}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendHorizontal className="h-4 w-4" />}
           </Button>
         </div>

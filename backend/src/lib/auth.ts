@@ -52,6 +52,8 @@ export type AuthCompany = {
   features: Features;
   /** Что выключил владелец платформы — у этой компании или у всех (lib/switches.ts). */
   off: Switch[];
+  /** Хранилище файлов заявок подключено (бот TELEGRAM_FILES_BOT_TOKEN). Пока нет — прикреплять к заявкам нечего показывать. */
+  files_storage: boolean;
   usage: {
     messages_used: number;
     /** null — без лимита. */
@@ -419,6 +421,7 @@ export function publicCompany(c: CompanyRow, plans: Plan[], offForAll: Switch[])
     plan: plan ? { code: plan.code, name: plan.name, price: plan.price } : null,
     features,
     off,
+    files_storage: Boolean(process.env.TELEGRAM_FILES_BOT_TOKEN?.trim()),
     usage: {
       messages_used: used,
       messages_limit: plan ? plan.messages_limit : null,

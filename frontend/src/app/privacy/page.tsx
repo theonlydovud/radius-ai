@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   description: "Как DexaAI обрабатывает данные компаний и их клиентов из Instagram Direct. Privacy Policy of DexaAI.",
 };
 
-const UPDATED = "30.11.2026";
+const UPDATED = "02.12.2026";
 const BOT = "https://t.me/dexaai_bot";
 
 function H2({ children, id }: { children: React.ReactNode; id?: string }) {
@@ -103,7 +103,7 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
             сотрудников полезных фактов для бота. Эти факты бот использует, только если их подтвердил руководитель компании;
           </li>
           <li>Vercel — работа серверов и сайта;</li>
-          <li>Telegram — уведомления сотрудникам компании о заявках и сообщениях клиентов;</li>
+          <li>Telegram — уведомления сотрудникам компании о заявках и сообщениях клиентов, а также хранение файлов, которые сотрудники прикрепляют к заявкам (в закрытом канале, доступ — только у DexaAI);</li>
           <li>
             Anthropic (Claude) — только если руководитель компании сам подключил Claude. Тогда его Claude получает доступ к настройкам
             бота, а на некоторых тарифах ещё и к переписке, заявкам и статистике. Доступ можно отключить в «Настройках».
@@ -186,7 +186,7 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
             finding useful facts for the bot in staff replies. The bot uses these facts only after the Business owner approves them;
           </li>
           <li>Vercel — server and website hosting;</li>
-          <li>Telegram — notifications to the Business&apos;s staff about leads and customer messages;</li>
+          <li>Telegram — notifications to the Business&apos;s staff about leads and customer messages, and storage of files that staff attach to leads (in a private channel that only DexaAI can access);</li>
           <li>
             Anthropic (Claude) — only if the Business owner connects Claude. The owner&apos;s Claude can then access the bot&apos;s
             settings and, on some plans, conversations, leads and statistics. Access can be turned off in Settings.
