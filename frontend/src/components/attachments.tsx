@@ -39,8 +39,8 @@ export function AttachButton({ onFiles, disabled, className, label = true }: { o
         type="button"
         disabled={disabled}
         onClick={() => input.current?.click()}
-        title={t("Прикрепить файл (до 4,5 МБ)")}
-        aria-label={t("Прикрепить файл (до 4,5 МБ)")}
+        title={t("Прикрепить файл (до 4,4 МБ)")}
+        aria-label={t("Прикрепить файл (до 4,4 МБ)")}
         className={cn("inline-flex items-center gap-1.5 rounded-lg text-xs text-slate-500 hover:text-brand disabled:opacity-50", className)}
       >
         <Paperclip className="h-3.5 w-3.5" />

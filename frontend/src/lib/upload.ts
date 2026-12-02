@@ -3,10 +3,10 @@
 import { t } from "@/lib/i18n";
 
 /**
- * Файлы на платформе — до 4,5 МБ: столько Vercel пропускает в одном запросе.
+ * Файлы на платформе — до 4,4 МБ: столько Vercel пропускает в одном запросе.
  * Фото сначала сжимаем прямо в браузере, поэтому лимит почти всегда касается только PDF и документов.
  */
-export const MAX_FILE_BYTES = 4_500_000;
+export const MAX_FILE_BYTES = 4_400_000;
 
 const COMPRESS_FROM = 400_000;
 const MAX_SIDE = 1600;
@@ -34,7 +34,7 @@ export async function prepareFile(file: File): Promise<File> {
   }
 }
 
-export const tooBig = (file: File) => t("«{0}» больше 4,5 МБ — уменьшите файл или разделите его на части.", file.name);
+export const tooBig = (file: File) => t("«{0}» больше 4,4 МБ — уменьшите файл или разделите его на части.", file.name);
 
 export function formatSize(bytes: number) {
   return bytes < 1_000_000 ? `${Math.max(1, Math.round(bytes / 1000))} КБ` : `${(bytes / 1_000_000).toFixed(1).replace(".", ",")} МБ`;

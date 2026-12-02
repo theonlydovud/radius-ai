@@ -10,11 +10,11 @@ import { sleep } from "./background";
  * Канал: TELEGRAM_FILES_CHAT_ID, а если не задан — тот, куда бота добавили администратором
  * (находим сами через getUpdates и запоминаем в app_settings.files_channel).
  *
- * Файл — не больше 4,5 МБ: столько Vercel пропускает в одном запросе, а файлы идут через наш API.
+ * Файл — не больше 4,4 МБ: столько Vercel пропускает в одном запросе, а файлы идут через наш API.
  * Ссылку Telegram на файл браузер не видит: в ней токен бота. Файлы отдаёт наш API (routes/files.ts).
  */
 
-export const MAX_FILE_BYTES = 4_500_000;
+export const MAX_FILE_BYTES = 4_400_000;
 export const MAX_FILES_PER_LEAD = 20;
 
 /** Файл в заявке (leads.collected_data.files). */
@@ -84,7 +84,7 @@ const safeName = (name: string) => name.replace(/[\u0000-\u001f\\/:*?"<>|]+/g, "
 /** Отправить файл в канал. caption — по нему файл легко найти в самом канале. */
 export async function storeFile(buf: Buffer, name: string, mime: string, caption: string, by: string): Promise<StoredFile> {
   if (!buf.length) throw new FilesError("Файл пустой.", 400);
-  if (buf.length > MAX_FILE_BYTES) throw new FilesError("Файл больше 4,5 МБ.", 413);
+  if (buf.length > MAX_FILE_BYTES) throw new FilesError("Файл больше 4,4 МБ.", 413);
   const chat = await channelId();
   const fileName = safeName(name);
   for (let attempt = 1; ; attempt++) {

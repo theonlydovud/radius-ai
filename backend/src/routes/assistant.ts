@@ -10,7 +10,7 @@ import type { AssistantFile } from "../lib/office-text";
  * ИИ-ассистент панели руководителя (доступ — только owner, см. index.ts).
  *   POST /api/assistant             { message, history?, account_id? } → { reply, actions }
  *        С файлами — multipart: поле payload (тот же JSON) и files. Файлы нигде не сохраняются:
- *        сразу уходят в Gemini. Весь запрос — до 4,5 МБ (больше Vercel не пропустит).
+ *        сразу уходят в Gemini. Весь запрос — до 4,4 МБ (больше Vercel не пропустит).
  *   POST /api/assistant/transcribe  { audio: base64, mime }            → { text }
  */
 
@@ -36,7 +36,7 @@ export const chat = {
         if (typeof f === "string") continue;
         files.push({ name: f.name || "file", mime: (f.type || "").split(";")[0].toLowerCase(), buf: Buffer.from(await f.arrayBuffer()) });
       }
-      if (files.reduce((n, f) => n + f.buf.length, 0) > MAX_FILE_BYTES) return Response.json({ error: "Файлы больше 4,5 МБ." }, { status: 413 });
+      if (files.reduce((n, f) => n + f.buf.length, 0) > MAX_FILE_BYTES) return Response.json({ error: "Файлы больше 4,4 МБ." }, { status: 413 });
     } else body = await req.json().catch(() => ({}));
     const message = String(body.message ?? "").trim().slice(0, 2000);
     if (!message && !files.length) return Response.json({ error: "Пустой запрос." }, { status: 400 });

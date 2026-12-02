@@ -12,7 +12,7 @@ import { useAccountFilter } from "@/components/account-switcher";
 import { useCurrentUser } from "@/components/current-user";
 import { MessageBody } from "@/components/chat-parts";
 
-/** Vercel принимает запрос до 4,5 МБ, а в нём файлы на треть больше. */
+/** Vercel принимает запрос примерно до 4,48 МБ, а в нём файлы на треть больше. */
 const MAX_FILES_BYTES = 3 * 1024 * 1024;
 
 function toBase64(file: File) {

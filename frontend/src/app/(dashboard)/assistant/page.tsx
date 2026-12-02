@@ -200,7 +200,7 @@ export default function AssistantPage() {
   const [transcribing, setTranscribing] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState("");
-  // Файлы к следующему сообщению: вместе — до 4,5 МБ.
+  // Файлы к следующему сообщению: вместе — до 4,4 МБ.
   const [files, setFiles] = useState<File[]>([]);
   const filesEnabled = useFilesEnabled();
   const recorder = useRef<MediaRecorder | null>(null);
@@ -229,7 +229,12 @@ export default function AssistantPage() {
       const message = text.trim();
       const attached = files;
       if ((!message && !attached.length) || busy) return;
-      const history = messages.filter((m) => !m.error).map((m) => ({ role: m.role, text: m.text }));
+      // С файлами запрос должен уложиться в лимит Vercel (~4,48 МБ): файлы до 4,4 МБ и короткая история.
+      // Сервер всё равно читает только последние 12 сообщений.
+      const history = messages
+        .filter((m) => !m.error)
+        .slice(attached.length ? -12 : undefined)
+        .map((m) => ({ role: m.role, text: attached.length ? m.text.slice(0, 2000) : m.text }));
       // В истории остаются только названия: сами файлы нигде не хранятся.
       const shown = [message, ...attached.map((f) => `📎 ${f.name}`)].filter(Boolean).join("\n");
       setMessages((prev) => [...prev, { role: "user", text: shown }]);
@@ -268,7 +273,7 @@ export default function AssistantPage() {
     const big = ready.find((f) => f.size > MAX_FILE_BYTES);
     if (big) return setVoiceError(tooBig(big));
     const next = [...files, ...ready].slice(0, 5);
-    if (next.reduce((n, f) => n + f.size, 0) > MAX_FILE_BYTES) return setVoiceError(t("Файлы вместе больше 4,5 МБ — отправьте их по очереди."));
+    if (next.reduce((n, f) => n + f.size, 0) > MAX_FILE_BYTES) return setVoiceError(t("Файлы вместе больше 4,4 МБ — отправьте их по очереди."));
     setFiles(next);
   }
 

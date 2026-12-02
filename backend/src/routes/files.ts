@@ -5,7 +5,7 @@ import type { RouteContext } from "../index";
 
 /**
  * Файлы заявок (lib/files.ts):
- *   POST /api/files  тело — сам файл (до 4,5 МБ), заголовок x-file-name — имя (encodeURIComponent)
+ *   POST /api/files  тело — сам файл (до 4,4 МБ), заголовок x-file-name — имя (encodeURIComponent)
  *        → { receipt, file } — квитанцию браузер передаёт при создании или изменении заявки
  *   GET  /api/files/:leadId/:fileId[?download=1] — открыть файл. Менеджер — только в своих заявках.
  */
@@ -17,7 +17,7 @@ export async function POST(req: Request, ctx: RouteContext) {
   const auth = ctx.auth!;
   const closed = off(auth);
   if (closed) return closed;
-  if (Number(req.headers.get("content-length")) > MAX_FILE_BYTES) return json({ error: "Файл больше 4,5 МБ." }, 413);
+  if (Number(req.headers.get("content-length")) > MAX_FILE_BYTES) return json({ error: "Файл больше 4,4 МБ." }, 413);
   let name = "file";
   try {
     name = decodeURIComponent(req.headers.get("x-file-name") ?? "file");
