@@ -6,6 +6,8 @@ import { createAdminClient } from "./supabase/server";
  * Свой ключ Gemini у компании (companies.settings.ai = { key_enc, model }).
  * Ключ хранится зашифрованным (AES-256-GCM), в браузер не уходит. Нет своего ключа
  * или его не расшифровать — компания работает на общем ключе (GOOGLE_GEMINI_API_KEY).
+ * Компании на пробном периоде без своего ключа — на отдельном общем ключе GEMINI_TRIAL_API_KEY
+ * (модель GEMINI_TRIAL_MODEL), чтобы пробные не расходовали лимиты платящих клиентов.
  * Модель своя, потому что на новых проектах Google старые модели недоступны.
  */
 
@@ -44,12 +46,16 @@ export async function companyAi(companyId: string | null | undefined): Promise<C
   const hit = cache.get(companyId);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   let value: CompanyAi | null = null;
-  const { data } = await createAdminClient().from("companies").select("settings").eq("id", companyId).maybeSingle();
+  const { data } = await createAdminClient().from("companies").select("settings, status, unlimited").eq("id", companyId).maybeSingle();
   const ai = (data?.settings as any)?.ai;
   if (ai?.key_enc) {
     const key = decryptAiKey(String(ai.key_enc));
     if (key) value = { client: new GoogleGenerativeAI(key), model: String(ai.model || "gemini-3.5-flash-lite"), own: true };
     else console.error(`[ai] свой ключ компании ${companyId.slice(0, 8)} не расшифровать — работаю на общем ключе`);
+  }
+  const trialKey = process.env.GEMINI_TRIAL_API_KEY?.trim();
+  if (!value && trialKey && !data?.unlimited && (data?.status === "trial" || data?.status === "pending")) {
+    value = { client: new GoogleGenerativeAI(trialKey), model: process.env.GEMINI_TRIAL_MODEL?.trim() || "gemini-3.5-flash-lite", own: false };
   }
   cache.set(companyId, { at: Date.now(), value });
   return value;
