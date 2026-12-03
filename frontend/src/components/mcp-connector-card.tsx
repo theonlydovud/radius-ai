@@ -82,7 +82,7 @@ export function McpConnectorCard() {
               ? t("Управляйте настройками бота из своего Claude.")
               : data && !data.leads
               ? t("Управляйте настройками бота из своего Claude. Заявки, чаты и статистика — на тарифе Pro.")
-              : t("Управляйте ботом и смотрите заявки из своего Claude.")}
+              : t("Управляйте ботом, заявками и чатами из своего Claude.")}
           </p>
         </div>
       </CardHeader>
@@ -112,7 +112,7 @@ export function McpConnectorCard() {
 
             <p className="flex gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-300">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              {data.leads ? t("Переписки и заявки будут доступны в вашем Claude.") : t("Настройки бота и предложения «Обучения» будут доступны в вашем Claude.")}
+              {data.leads ? t("Ваш Claude получит доступ к перепискам и заявкам и сможет писать клиентам от имени компании.") : t("Настройки бота и предложения «Обучения» будут доступны в вашем Claude.")}
             </p>
 
             <div>

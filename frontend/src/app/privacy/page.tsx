@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   description: "Как DexaAI обрабатывает данные компаний и их клиентов из Instagram Direct. Privacy Policy of DexaAI.",
 };
 
-const UPDATED = "02.12.2026";
+const UPDATED = "03.12.2026";
 const BOT = "https://t.me/dexaai_bot";
 
 function H2({ children, id }: { children: React.ReactNode; id?: string }) {
@@ -105,8 +105,9 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
           <li>Vercel — работа серверов и сайта;</li>
           <li>Telegram — уведомления сотрудникам компании о заявках и сообщениях клиентов, а также хранение файлов, которые сотрудники прикрепляют к заявкам (в закрытом канале, доступ — только у DexaAI);</li>
           <li>
-            Anthropic (Claude) — только если руководитель компании сам подключил Claude. Тогда его Claude получает доступ к настройкам
-            бота, а на некоторых тарифах ещё и к переписке, заявкам и статистике. Доступ можно отключить в «Настройках».
+            Anthropic (Claude) — только если руководитель компании сам подключил Claude. Тогда его Claude может делать в кабинете
+            этой компании то же, что руководитель: менять бота, настройки и менеджеров, а на некоторых тарифах ещё работать с
+            перепиской, заявками и статистикой и отвечать клиентам. Доступ можно отключить в «Настройках».
           </li>
         </ul>
 
@@ -188,8 +189,9 @@ export default function PrivacyPage({ searchParams }: { searchParams: { deletion
           <li>Vercel — server and website hosting;</li>
           <li>Telegram — notifications to the Business&apos;s staff about leads and customer messages, and storage of files that staff attach to leads (in a private channel that only DexaAI can access);</li>
           <li>
-            Anthropic (Claude) — only if the Business owner connects Claude. The owner&apos;s Claude can then access the bot&apos;s
-            settings and, on some plans, conversations, leads and statistics. Access can be turned off in Settings.
+            Anthropic (Claude) — only if the Business owner connects Claude. The owner&apos;s Claude can then do in that Business&apos;s
+            account what the owner can: change the bot, settings and managers and, on some plans, work with conversations, leads and
+            statistics and reply to customers. Access can be turned off in Settings.
           </li>
         </ul>
 
