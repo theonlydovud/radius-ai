@@ -2,7 +2,7 @@ import { createAdminClient } from "../lib/supabase/server";
 import type { AuthUser } from "../lib/auth";
 import { mcpAccess, unauthorized, type McpAccess } from "../lib/mcp-auth";
 import { buildLeadStats, fetchLead, fetchLeads, leadControl, STATUS_GROUPS } from "../lib/leads";
-import { dayEnd, dayStart, isDay } from "../lib/assistant";
+import { dayEnd, dayStart, isDay } from "../lib/dates";
 import { changeContent, cleanPrompt, ContentError, loadContent, replaceOnce, setPrompt, type ChangeBy } from "../lib/ai-content";
 import { decide, listSuggestions } from "../lib/learning";
 import { buildSystemInstruction, resolveKnowledgeOwner, sendToGemini } from "../lib/gemini";
@@ -29,14 +29,14 @@ const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const MAX_RESULT = 120_000;
 
 /** Ошибка инструмента: её текст увидит Claude и сможет исправиться. */
-class ToolError extends Error {}
+export class ToolError extends Error {}
 
-type Ctx = McpAccess & {
+export type Ctx = McpAccess & {
   by: (note: string) => ChangeBy;
   /** Что изменилось — для журнала. */
   log: (change: string) => void;
 };
-type Tool = {
+export type Tool = {
   name: string;
   description: string;
   input?: Record<string, object>;
@@ -116,7 +116,8 @@ async function must(q: PromiseLike<any>): Promise<{ data: any }> {
   return r;
 }
 
-const TOOLS: Tool[] = [
+/** Их же получает ИИ-ассистент панели (lib/assistant.ts). */
+export const TOOLS: Tool[] = [
   // ------------------------------------------------------------ чтение
   {
     name: "get_bot_settings",
@@ -201,7 +202,7 @@ const TOOLS: Tool[] = [
   {
     name: "list_chats",
     description: `List client chats that had messages in the period. Filter: no_lead (no lead was created), lost (the lead was closed as not sold), paused (the bot is silent: a person has just replied, or took the chat over). ${UNTRUSTED}`,
-    input: { ...PERIOD, filter: s("Default all", { enum: ["all", "no_lead", "lost", "paused"] }), ...LIMIT },
+    input: { ...PERIOD, filter: s("Default all", { enum: ["all", "no_lead", "lost", "paused"] }), search: s("Part of the client's name or username"), ...LIMIT },
     required: ["from", "to"],
     data: true,
     kind: "read",
@@ -441,6 +442,7 @@ async function listChats(args: any, ctx: Ctx) {
   const p = period(args, true);
   const filter = args.filter ?? "all";
   if (!["all", "no_lead", "lost", "paused"].includes(filter)) throw new ToolError("Unknown filter. Use: all, no_lead, lost, paused.");
+  const search = typeof args.search === "string" ? args.search.trim().replace(/[%_\\,()]/g, "").slice(0, 60) : "";
   const ids = await companyAccountIds(ctx.company.id);
   if (!ids.length) return { total: 0, chats: [] };
 
@@ -458,6 +460,7 @@ async function listChats(args: any, ctx: Ctx) {
       .order("id")
       .range(offset, offset + 499);
     if (filter === "paused") q = q.or(`status.eq.manager_takeover,pause_until.gt.${new Date().toISOString()}`);
+    if (search) q = q.ilike("client_name", `%${search}%`);
     const { data } = await must(q);
     sessions.push(...(data ?? []));
     if ((data ?? []).length < 500) break;

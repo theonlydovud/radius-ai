@@ -9,8 +9,8 @@ import type { AssistantFile } from "../lib/office-text";
 /**
  * ИИ-ассистент панели руководителя (доступ — только owner, см. index.ts).
  *   POST /api/assistant             { message, history?, account_id? } → { reply, actions }
- *        С файлами — multipart: поле payload (тот же JSON) и files. Файлы нигде не сохраняются:
- *        сразу уходят в Gemini. Весь запрос — до 4,4 МБ (больше Vercel не пропустит).
+ *        С файлами — multipart: поле payload (тот же JSON) и files. Файлы уходят в Gemini; сохраняются,
+ *        только если ассистента просят прикрепить их к заявке. Весь запрос — до 4,4 МБ (больше Vercel не пропустит).
  *   POST /api/assistant/transcribe  { audio: base64, mime }            → { text }
  */
 
