@@ -371,7 +371,7 @@ export class GeminiRateLimitError extends Error {
  */
 export async function withRetry<T>(
   call: () => Promise<T>,
-  { retryTimeout = true }: { /** false — таймаут сразу наружу: есть запасная модель. */ retryTimeout?: boolean } = {}
+  { retryTimeout = true }: { /** false — таймаут и лимит (429) сразу наружу: есть запасная модель со своими лимитами. */ retryTimeout?: boolean } = {}
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -383,6 +383,7 @@ export async function withRetry<T>(
       const overloaded = isOverloaded(err);
       if (!rateLimited && !overloaded && typeof status === "number" && status >= 400 && status < 500) throw err;
       if (!retryTimeout && isTimeout(err)) throw err;
+      if (!retryTimeout && rateLimited) throw new GeminiRateLimitError();
       // Перегрузку у Google пережидаем дольше: на одну попытку больше, паузы 3, 6, 9 с.
       if (attempt >= (overloaded ? MAX_ATTEMPTS + 1 : MAX_ATTEMPTS)) throw rateLimited ? new GeminiRateLimitError() : err;
 
@@ -434,13 +435,13 @@ ${replyLanguageRule(message, history, extra.lang)}`;
   try {
     return await ask(primary, fallbacks.length === 0);
   } catch (err) {
-    if (!isOverloaded(err) && !isTimeout(err)) throw err;
+    if (!isOverloaded(err) && !isTimeout(err) && !(err instanceof GeminiRateLimitError)) throw err;
     for (const [i, fallback] of fallbacks.entries()) {
-      console.warn(`[gemini] ${primary} ${isTimeout(err) ? "не ответила вовремя" : "перегружена"} — пробую ${fallback}`);
+      console.warn(`[gemini] ${primary} ${isTimeout(err) ? "не ответила вовремя" : err instanceof GeminiRateLimitError ? "упёрлась в лимит" : "перегружена"} — пробую ${fallback}`);
       try {
         return await ask(fallback, i === fallbacks.length - 1);
       } catch (e: any) {
-        if (!isOverloaded(e) && !isTimeout(e) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
+        if (!isOverloaded(e) && !isTimeout(e) && !(e instanceof GeminiRateLimitError) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
       }
     }
     throw err;
