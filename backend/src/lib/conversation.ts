@@ -16,6 +16,7 @@ import { assignNextManager } from "./managers";
 import { serverless, sleep } from "./background";
 import { modelText, type MediaItem, type MediaTurn } from "./media";
 import { botMayWrite } from "./pause";
+import { queueAtom } from "./atom";
 
 /**
  * Общие хелперы для вебхуков Instagram: находят или создают
@@ -241,6 +242,7 @@ export async function maybeCreateOrUpdateLead(
         return;
       }
       console.log("[Lead Extraction] Lead created:", insertedLead.id);
+      queueAtom(insertedLead.id);
 
       // Telegram-группа заявок есть только у компаний с подключённым ботом заявок (Radius).
       if (company.telegram_leads) await notifyNewLead(insertedLead.id);
@@ -268,6 +270,7 @@ export async function maybeCreateOrUpdateLead(
             ...(phone ? { client_phone: phone } : {}),
           })
           .eq("id", lastLead.id);
+        queueAtom(lastLead.id);
         console.log("[Lead Extraction] Lead", lastLead.id, "дополнена:", { ...patch, ...(phone ? { phone } : {}) });
       }
     }

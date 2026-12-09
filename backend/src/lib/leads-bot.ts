@@ -1,6 +1,7 @@
 import { createAdminClient } from "./supabase/server";
 import { getLeadNotifySettings, rememberChat, renderLeadMessage, resolveTarget, TAKE_PREFIX, tgCall } from "./lead-notify";
 import { logStatus } from "./lead-status";
+import { queueAtom } from "./atom";
 
 /**
  * Обновления бота заявок (вебхук /api/telegram/leads-bot): нажатие «✅ Ishga oldim».
@@ -115,6 +116,7 @@ async function handleTake(cb: any): Promise<string> {
     .eq("status", "new")
     .select("id, company_id");
   if (moved?.length) await logStatus(supabase, moved[0], "in_progress", taker);
+  queueAtom(leadId);
   await answer(token, cb.id, "✅ Ariza sizga biriktirildi");
   console.log(`[leads-bot] заявку ${leadId.slice(0, 8)} взял ${taker}`);
 

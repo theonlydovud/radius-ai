@@ -1,0 +1,211 @@
+import { createAdminClient } from "./supabase/server";
+import { background, sleep } from "./background";
+
+/**
+ * Заявки Radius Logistics → их внутренняя система ATOM (связь односторонняя).
+ * ATOM находит заявку по id: повторная отправка не создаёт дубль, а обновляет её; пустые поля
+ * не отправляем, чтобы они не затёрли сохранённое в ATOM. При «Продано» ATOM создаёт сделку и
+ * возвращает deal_code — он сохраняется в collected_data.atom_deal_code и виден в карточке заявки.
+ *
+ * Только компании из ATOM_COMPANY_LOGINS (по умолчанию radius_logistics): заявки других компаний
+ * в ATOM уходить не должны. Без ATOM_DEXA_KEY отправка выключена.
+ * Отправка — в фоне: интерфейс её не ждёт, ошибка ATOM пишется в лог и Dexa не роняет.
+ */
+
+const URL_ = process.env.ATOM_URL?.trim() || "https://mdgdnvcbgfncmyyqbmet.supabase.co/rest/v1/rpc/dexa_lead";
+// Публичный (publishable) ключ проекта ATOM; доступ даёт только секрет p_key = ATOM_DEXA_KEY.
+const APIKEY = process.env.ATOM_APIKEY?.trim() || "sb_publishable_KNH_K9prB6U2oZLeENyMrw_8KTeoKl5";
+const RETRIES = 3;
+const RETRY_PAUSE_MS = [2_000, 4_000, 8_000];
+
+const STATUS: Record<string, string> = { new: "new", in_progress: "in_work", offered: "quoted", sold: "sold", not_sold: "lost" };
+
+const REASON: Record<string, string> = {
+  too_expensive: "Дорого",
+  no_response: "Не отвечает",
+  just_asking: "Просто узнавал, заказа нет",
+  nothing_to_offer: "Не наше направление или груз",
+  bad_timing: "Не устроил срок",
+  chose_other: "Выбрал другого",
+  out_of_stock: "Нет в наличии",
+  changed_mind: "Передумал",
+  inconvenient_time: "Не подходит время",
+  no_show: "Не пришёл",
+  cancelled: "Отменил",
+  other: "Другое",
+  closed_themselves: "Сами закрыли",
+  not_relevant: "Неактуальная заявка",
+  duplicate_spam: "Дубль/спам",
+};
+
+const LEAD_SELECT =
+  "id, company_id, kind, status, client_name, client_phone, collected_data, created_at, deal_type, deal_price, " +
+  "lost_reason, lost_comment, taken_by, managers(name), chat_sessions(accounts(platform))";
+
+export type AtomResult = { ok: boolean; lead_id?: string; status?: string; deal_code?: string; error?: string; [k: string]: unknown };
+
+const key = () => process.env.ATOM_DEXA_KEY?.trim() || "";
+const logins = () => (process.env.ATOM_COMPANY_LOGINS ?? "radius_logistics").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+
+/** Компании, чьи заявки уходят в ATOM: id → да/нет, кэш на 5 минут. */
+let companies: { ids: Set<string>; at: number } | null = null;
+async function atomCompanies() {
+  if (companies && Date.now() - companies.at < 300_000) return companies.ids;
+  const { data, error } = await createAdminClient().from("companies").select("id").in("login", logins());
+  if (error) throw new Error(error.message);
+  companies = { ids: new Set((data ?? []).map((c: any) => String(c.id))), at: Date.now() };
+  return companies.ids;
+}
+
+const text = (v: unknown) => {
+  const s = typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "";
+  return s || undefined;
+};
+
+/** Вид транспорта из типа сделки: море / авто / ж/д / авиа; незнакомый — как есть. */
+function mode(type: unknown) {
+  const t = text(type);
+  if (!t) return undefined;
+  const l = t.toLowerCase();
+  if (/мор|sea|ocean|контейнер|фрахт/.test(l)) return "море";
+  if (/ж\.?\s*\/?\s*д|rail|вагон|поезд|temir/.test(l)) return "ж/д";
+  if (/ави|air|самол/.test(l)) return "авиа";
+  if (/авто|фур|truck|auto|машин|ftl|ltl/.test(l)) return "авто";
+  return t;
+}
+
+function reason(code: unknown, comment: unknown) {
+  const c = text(code);
+  const label = c ? (c.startsWith("custom:") ? c.slice("custom:".length) : (REASON[c] ?? c)) : undefined;
+  return [label, text(comment)].filter(Boolean).join(": ") || undefined;
+}
+
+/** Заявка Dexa → p_lead для ATOM. Пустые поля выкидываются. */
+export function atomPayload(lead: any) {
+  const d = lead.collected_data ?? {};
+  const platform = lead.chat_sessions?.accounts?.platform;
+  const price = lead.deal_price === null || lead.deal_price === undefined || lead.deal_price === "" ? NaN : Number(lead.deal_price);
+  const p: Record<string, unknown> = {
+    id: String(lead.id),
+    client_name: text(lead.client_name),
+    phone: text(lead.client_phone),
+    origin: text(d.origin_city),
+    destination: text(d.destination_city),
+    cargo: text(d.cargo_type) ?? text(d.request),
+    weight: text(d.weight),
+    mode: mode(lead.deal_type),
+    comment: [text(d.request) && text(d.cargo_type) ? text(d.request) : undefined, text(d.note)].filter(Boolean).join("\n") || undefined,
+    channel: platform === "telegram" ? "Telegram" : platform ? "Instagram" : "DexaAI",
+    responsible: text(lead.managers?.name) ?? text(lead.taken_by),
+    status: STATUS[lead.status] ?? undefined,
+    rate: Number.isFinite(price) && price > 0 ? price : undefined,
+    close_reason: lead.status === "not_sold" ? reason(lead.lost_reason, lead.lost_comment) : undefined,
+    created_at: text(lead.created_at) ? new Date(lead.created_at).toISOString() : undefined,
+  };
+  return Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined));
+}
+
+/**
+ * Отправить заявку в ATOM. Сеть упала или ATOM ответил 5xx/429 — ещё 3 попытки с паузой;
+ * ошибка в данных (4xx) не повторяется. Никогда не бросает: результат или { ok: false, error }.
+ */
+export async function sendLeadToAtom(lead: any): Promise<AtomResult> {
+  const secret = key();
+  if (!secret) return { ok: false, error: "ATOM_DEXA_KEY не задан" };
+  const body = JSON.stringify({ p_key: secret, p_lead: atomPayload(lead) });
+  let last = "";
+  for (let attempt = 0; attempt <= RETRIES; attempt++) {
+    if (attempt) await sleep(RETRY_PAUSE_MS[attempt - 1] ?? 8_000);
+    try {
+      const res = await fetch(URL_, {
+        method: "POST",
+        headers: { apikey: APIKEY, "Content-Type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(10_000),
+      });
+      const raw = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(raw);
+      } catch {}
+      if (res.ok && data?.ok === true) return data;
+      last = `HTTP ${res.status}: ${raw.slice(0, 300)}`;
+      if (res.status < 500 && res.status !== 429) break;
+    } catch (e: any) {
+      last = e?.message ?? String(e);
+    }
+  }
+  console.error(`[atom] заявка ${String(lead.id).slice(0, 8)} не отправлена: ${last}`);
+  return { ok: false, error: last };
+}
+
+/** Свежая заявка из базы → ATOM; deal_code сохраняется в заявке. Чужие компании и партнёры пропускаются. */
+export async function syncLeadToAtom(leadId: string): Promise<AtomResult | null> {
+  if (!key() || !leadId) return null;
+  const supabase = createAdminClient();
+  const { data: lead, error } = await supabase.from("leads").select(LEAD_SELECT).eq("id", leadId).maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!lead || (lead.kind ?? "client") !== "client" || !(await atomCompanies()).has(String(lead.company_id))) return null;
+
+  const result = await sendLeadToAtom(lead);
+  if (result.ok) console.log(`[atom] заявка ${leadId.slice(0, 8)} → ${result.status ?? "ok"}${result.deal_code ? `, сделка ${result.deal_code}` : ""}`);
+  const code = text(result.deal_code);
+  if (code && lead.collected_data?.atom_deal_code !== code) {
+    // collected_data перечитываем: пока шёл запрос, в заявку могли добавить файлы.
+    const { data: fresh } = await supabase.from("leads").select("collected_data").eq("id", leadId).maybeSingle();
+    await supabase.from("leads").update({ collected_data: { ...(fresh?.collected_data ?? {}), atom_deal_code: code } }).eq("id", leadId);
+  }
+  return result;
+}
+
+/** То же в фоне: вызывающий не ждёт ATOM. */
+export function queueAtom(leadId: string | null | undefined) {
+  if (!leadId || !key()) return;
+  void background(syncLeadToAtom(leadId), "atom");
+}
+
+const BACKFILL_KEY = "atom_backfill";
+
+/**
+ * Разовая выгрузка открытых заявок (новые, в работе, со ставкой) — из тика, один раз после
+ * появления ATOM_DEXA_KEY. force — выгрузить ещё раз (повтор безопасен: ATOM обновляет по id).
+ */
+export async function backfillAtom(force = false) {
+  if (!key()) return { skipped: "нет ATOM_DEXA_KEY" };
+  const supabase = createAdminClient();
+  if (!force) {
+    const { data } = await supabase.from("app_settings").select("value").eq("key", BACKFILL_KEY).maybeSingle();
+    if (data) return { skipped: "уже выгружено" };
+  }
+  // Отметка до выгрузки: следующий тик через минуту не начнёт её второй раз.
+  await supabase.from("app_settings").upsert({ key: BACKFILL_KEY, value: { started_at: new Date().toISOString() }, updated_at: new Date().toISOString() });
+
+  const ids = [...(await atomCompanies())];
+  if (!ids.length) return { skipped: "компаний для ATOM не найдено" };
+  const { data: leads, error } = await supabase
+    .from("leads")
+    .select("id")
+    .in("company_id", ids)
+    .eq("kind", "client")
+    .in("status", ["new", "in_progress", "offered"])
+    .order("created_at", { ascending: true })
+    .limit(1000);
+  if (error) throw new Error(error.message);
+
+  let sent = 0;
+  let failed = 0;
+  const queue = (leads ?? []).map((l: any) => String(l.id));
+  await Promise.all(
+    Array.from({ length: 4 }, async () => {
+      for (let id = queue.shift(); id; id = queue.shift()) {
+        const r = await syncLeadToAtom(id).catch((e: any) => ({ ok: false, error: e?.message }));
+        if (r?.ok) sent++;
+        else failed++;
+      }
+    })
+  );
+  const summary = { total: leads?.length ?? 0, sent, failed, finished_at: new Date().toISOString() };
+  await supabase.from("app_settings").upsert({ key: BACKFILL_KEY, value: summary, updated_at: new Date().toISOString() });
+  console.log(`[atom] выгрузка открытых заявок: ${sent} из ${summary.total}${failed ? `, ошибок ${failed}` : ""}`);
+  return summary;
+}

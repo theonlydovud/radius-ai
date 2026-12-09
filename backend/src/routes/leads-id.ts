@@ -6,6 +6,7 @@ import { hasStage, isValidLostReason } from "../lib/company-settings";
 import { logStatus, parseDeal, parseLostPrice } from "../lib/lead-status";
 import { assignNextManager } from "../lib/managers";
 import type { RouteContext } from "../index";
+import { queueAtom } from "../lib/atom";
 
 const NOT_CLOSED = { closed_at: null, closed_by: null, lost_reason: null, lost_comment: null, lost_price: null, lost_currency: null };
 
@@ -58,6 +59,7 @@ export async function PATCH(req: Request, { params, auth }: RouteContext) {
     }
     const { error } = await supabase.from("leads").update(updates).eq("id", lead.id).eq("company_id", company.id);
     if (error) return Response.json({ error: /kind/.test(error.message) ? `${error.message} Выполните migration-partners.sql в Supabase.` : error.message }, { status: 500 });
+    queueAtom(lead.id);
     return Response.json({ data: await fetchLead(supabase, lead.id, company.id, { control: leadControl(settings), showMargin: auth?.role === "owner" }) });
   }
 
@@ -176,6 +178,8 @@ export async function PATCH(req: Request, { params, auth }: RouteContext) {
   }
   if (!updated) return bad("Заявка не найдена.", 404);
   if (updates.status) await logStatus(supabase, lead, String(updates.status), auth?.name ?? null);
+  // В ATOM (Radius) — статус, ответственный, ставка, причина; файлы и «следующий контакт» не нужны.
+  if (["status", "manager_id", "deal_price", "deal_type"].some((k) => k in updates)) queueAtom(lead.id);
 
   return Response.json({ data: await fetchLead(supabase, params.id, company.id, { control: leadControl(settings), showMargin: auth?.role === "owner" }) });
 }

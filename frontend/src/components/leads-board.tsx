@@ -535,6 +535,7 @@ export function LeadsBoard({
                       {tr("Заявка от")}{" "}{formatDate(lead.created_at)}
                       {lead.source ? ` · ${lead.source.platform === "telegram" ? "Telegram" : "Instagram"}` : ""}
                       {lead.collected_data?.created_by ? tr(" · вручную, {0}", lead.collected_data.created_by) : ""}
+                      {lead.collected_data?.atom_deal_code ? ` · ATOM: ${lead.collected_data.atom_deal_code}` : ""}
                     </p>
                     {lead.session_id && (
                     <button

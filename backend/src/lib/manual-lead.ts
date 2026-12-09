@@ -4,6 +4,7 @@ import { assignNextManager } from "./managers";
 import type { AuthUser } from "./auth";
 import { ownsAccount } from "./tenant";
 import { FilesError, readReceipts } from "./files";
+import { queueAtom } from "./atom";
 
 /**
  * Заявка вручную — из формы «Новая заявка» и от ИИ-ассистента.
@@ -96,5 +97,6 @@ export async function createManualLead(
     const hint = /session_id/.test(error.message) ? " Выполните migration-manual-leads.sql в Supabase." : "";
     return { error: `Не удалось создать заявку.${hint}`, status: 500 };
   }
+  queueAtom(data.id);
   return { lead: await fetchLead(supabase, data.id, company) };
 }
