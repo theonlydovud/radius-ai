@@ -11,7 +11,8 @@ export const genAI = new GoogleGenerativeAI(process.env.GOOGLE_GEMINI_API_KEY!);
 export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 
 // Без таймаута зависший запрос навсегда блокировал очередь этого чата.
-const REQUEST_TIMEOUT_MS = 30_000;
+// 60 с: в часы нагрузки у Google даже gemini-3.5-flash отвечает ~40 с (замер 09.12.2026).
+const REQUEST_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 60_000;
 const MAX_ATTEMPTS = 3;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
