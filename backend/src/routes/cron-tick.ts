@@ -11,6 +11,7 @@ import { cleanupMedia } from "../lib/media";
 import { cleanupSentMessages } from "../lib/instagram";
 import { isLearningTime, nightStart, runLearning, sendLearningDigest } from "../lib/learning";
 import { backfillAtom } from "../lib/atom";
+import { runModelProbe } from "../lib/model-probe";
 
 /**
  * POST /api/cron/tick — раз в минуту. На Vercel нет постоянного процесса, поэтому всё,
@@ -69,6 +70,7 @@ async function tick(req: Request) {
   }
   // Выгрузка идёт дольше, чем планировщик ждёт ответа, — в фоне; после первой отметки тики её пропускают.
   if (process.env.ATOM_DEXA_KEY) background(backfillAtom(force === "atom"), "atom-backfill");
+  background(runModelProbe(), "probe"); // временно: замер Gemma 4 31B, один раз
   return Response.json({ ok: true, at: now.toISOString(), steps: await Promise.all(tasks) });
 }
 
