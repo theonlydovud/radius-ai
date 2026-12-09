@@ -6,17 +6,24 @@ import { buildSystemInstruction, genAI } from "./gemini";
  * быстрее станет ответ бота. Один раз из тика, результат — в логах «[probe]». Удалить после замера.
  */
 
-const KEY = "model_probe_2";
+const KEY = "model_probe_3";
 const TIMEOUT_MS = 120_000;
 const MODEL = "gemini-3.5-flash";
 const VARIANTS: [string, Record<string, unknown> | undefined][] = [
   ["как сейчас", undefined],
   ["thinkingLevel=minimal", { thinkingLevel: "minimal" }],
-  ["thinkingLevel=low", { thinkingLevel: "low" }],
-  ["thinkingBudget=0", { thinkingBudget: 0 }],
 ];
 
+/** Google перегружен (503) — до 4 попыток с паузой 10 с: иначе замер ничего не покажет. */
 async function measure(label: string, thinking: Record<string, unknown> | undefined, system: string | undefined, message: string) {
+  for (let i = 1; i <= 4; i++) {
+    if (!(await measureOnce(`${label} (попытка ${i})`, thinking, system, message))) return;
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
+
+/** true — Google ответил 503, стоит повторить. */
+async function measureOnce(label: string, thinking: Record<string, unknown> | undefined, system: string | undefined, message: string) {
   const started = Date.now();
   try {
     const m = genAI.getGenerativeModel({ model: MODEL, ...(system ? { systemInstruction: system } : {}) }, { timeout: TIMEOUT_MS });
@@ -28,8 +35,10 @@ async function measure(label: string, thinking: Record<string, unknown> | undefi
       `[probe] ${MODEL} · ${label}: ${((Date.now() - started) / 1000).toFixed(1)} с, токены ${u?.promptTokenCount ?? "?"} → ${u?.candidatesTokenCount ?? "?"}` +
         ` (+${u?.thoughtsTokenCount ?? 0} на размышления), ответ ${text.length} симв.: «${text.slice(0, 120).replace(/\s+/g, " ")}»`
     );
+    return false;
   } catch (e: any) {
     console.log(`[probe] ${MODEL} · ${label}: ОШИБКА через ${((Date.now() - started) / 1000).toFixed(1)} с: ${String(e?.message ?? e).slice(0, 300)}`);
+    return /503|high demand/i.test(String(e?.message ?? ""));
   }
 }
 

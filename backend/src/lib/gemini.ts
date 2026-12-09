@@ -412,10 +412,20 @@ ${replyLanguageRule(message, history, extra.lang)}`;
     role: m.role,
     parts: [{ text: m.text }],
   }));
-  const ask = (modelName: string, last: boolean) => {
+  const ask = async (modelName: string, last: boolean) => {
+    try {
+      return await askOnce(modelName, last);
+    } catch (e) {
+      if (!isThinkingRejected(e) || thinkingRejected) throw e;
+      thinkingRejected = true;
+      console.warn(`[gemini] ${modelName} не принимает thinkingLevel — отвечаю без него: ${String((e as any)?.message ?? e).slice(0, 200)}`);
+      return askOnce(modelName, last);
+    }
+  };
+  const askOnce = (modelName: string, last: boolean) => {
     const model = (ai?.client ?? genAI).getGenerativeModel({ model: modelName, systemInstruction: instruction }, { timeout: REQUEST_TIMEOUT_MS });
     return withRetry(async () => {
-      const chat = model.startChat({ history: chatHistory, generationConfig: { temperature: 0.6, maxOutputTokens: 600 } });
+      const chat = model.startChat({ history: chatHistory, generationConfig: { temperature: 0.6, maxOutputTokens: 600, ...thinkingFor(modelName) } as any });
       const text = withLanguageHint(message, history, extra.lang);
       const result = await chat.sendMessage(extra.parts?.length ? [...extra.parts, { text }] : text);
       if (extra.parts?.length) {
@@ -446,6 +456,25 @@ ${replyLanguageRule(message, history, extra.lang)}`;
     }
     throw err;
   }
+}
+
+/**
+ * «Размышления» у ответов бота. Gemini 3.x по умолчанию думает по 200–500 токенов даже над
+ * «привет» (+10 с к ответу), а размышления ещё и съедают лимит maxOutputTokens. Ответу клиенту
+ * они не нужны: GEMINI_THINKING_LEVEL (по умолчанию minimal; off — не передавать). Только моделям
+ * gemini-3*: Gemma и старые модели этот параметр не знают. Если Google его отвергнет (400),
+ * больше не передаём до перезапуска.
+ */
+let thinkingRejected = false;
+function thinkingFor(model: string) {
+  const level = (process.env.GEMINI_THINKING_LEVEL ?? "minimal").trim();
+  if (thinkingRejected || !level || level === "off" || !/^gemini-3/.test(model)) return {};
+  return { thinkingConfig: { thinkingLevel: level } };
+}
+function isThinkingRejected(err: any) {
+  const status = err?.status ?? err?.response?.status;
+  const text = String(err?.message ?? "");
+  return (status === 400 || /\b400\b/.test(text)) && /thinking/i.test(text);
 }
 
 /** Запрос не уложился в таймаут: SDK обрывает его с «This operation was aborted». */
