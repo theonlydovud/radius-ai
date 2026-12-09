@@ -369,7 +369,10 @@ export class GeminiRateLimitError extends Error {
  * На лимит запросов (429) Google пишет, сколько подождать: ждём столько, но не дольше 30 с.
  * Постоянные ошибки (неверный ключ, модель) не повторяем.
  */
-export async function withRetry<T>(call: () => Promise<T>): Promise<T> {
+export async function withRetry<T>(
+  call: () => Promise<T>,
+  { retryTimeout = true }: { /** false — таймаут сразу наружу: есть запасная модель. */ retryTimeout?: boolean } = {}
+): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await call();
@@ -379,6 +382,7 @@ export async function withRetry<T>(call: () => Promise<T>): Promise<T> {
       const rateLimited = status === 429 || text.includes("429") || text.includes("RESOURCE_EXHAUSTED");
       const overloaded = isOverloaded(err);
       if (!rateLimited && !overloaded && typeof status === "number" && status >= 400 && status < 500) throw err;
+      if (!retryTimeout && isTimeout(err)) throw err;
       // Перегрузку у Google пережидаем дольше: на одну попытку больше, паузы 3, 6, 9 с.
       if (attempt >= (overloaded ? MAX_ATTEMPTS + 1 : MAX_ATTEMPTS)) throw rateLimited ? new GeminiRateLimitError() : err;
 
@@ -407,7 +411,7 @@ ${replyLanguageRule(message, history, extra.lang)}`;
     role: m.role,
     parts: [{ text: m.text }],
   }));
-  const ask = (modelName: string) => {
+  const ask = (modelName: string, last: boolean) => {
     const model = (ai?.client ?? genAI).getGenerativeModel({ model: modelName, systemInstruction: instruction }, { timeout: REQUEST_TIMEOUT_MS });
     return withRetry(async () => {
       const chat = model.startChat({ history: chatHistory, generationConfig: { temperature: 0.6, maxOutputTokens: 600 } });
@@ -420,25 +424,32 @@ ${replyLanguageRule(message, history, extra.lang)}`;
       const answer = result.response.text();
       // Страховка: модель могла повторить пометку из истории, клиент её видеть не должен.
       return extra.manager ? answer.split(MANAGER_MARK).join("").replace(/^[\s:]+/, "") : answer;
-    });
+    }, { retryTimeout: last });
   };
 
-  // Основная модель перегружена у Google — пробуем запасные: у них свои мощности.
+  // Основная модель перегружена или не ответила вовремя — сразу пробуем запасные: у них свои мощности.
+  // Таймаут повторяем только у последней модели, иначе клиент ждёт по 30 с на каждую попытку.
   const primary = ai?.model ?? GEMINI_MODEL;
+  const fallbacks = FALLBACK_MODELS.filter((m) => m !== primary);
   try {
-    return await ask(primary);
+    return await ask(primary, fallbacks.length === 0);
   } catch (err) {
-    if (!isOverloaded(err)) throw err;
-    for (const fallback of FALLBACK_MODELS.filter((m) => m !== primary)) {
-      console.warn(`[gemini] ${primary} перегружена — пробую ${fallback}`);
+    if (!isOverloaded(err) && !isTimeout(err)) throw err;
+    for (const [i, fallback] of fallbacks.entries()) {
+      console.warn(`[gemini] ${primary} ${isTimeout(err) ? "не ответила вовремя" : "перегружена"} — пробую ${fallback}`);
       try {
-        return await ask(fallback);
+        return await ask(fallback, i === fallbacks.length - 1);
       } catch (e: any) {
-        if (!isOverloaded(e) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
+        if (!isOverloaded(e) && !isTimeout(e) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
       }
     }
     throw err;
   }
+}
+
+/** Запрос не уложился в таймаут: SDK обрывает его с «This operation was aborted». */
+export function isTimeout(err: any) {
+  return /aborted|timed? ?out|ETIMEDOUT/i.test(String(err?.message ?? ""));
 }
 
 /** Запасные модели на случай перегрузки основной (GEMINI_FALLBACK_MODELS — через запятую). */

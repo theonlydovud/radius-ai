@@ -24,6 +24,15 @@ const json = (data: unknown, status = 200, cookies: string[] = []) => {
 const notFound = () => json({ error: "Not found" }, 404);
 const DAY = 86_400_000;
 
+/**
+ * Тестовая (своя) компания: не считается в выручке и в «Платят». Владелец платформы
+ * переключает кнопкой (settings.test). Не задано — тестовые все, что были до 09.12.2026:
+ * тогда все компании были свои.
+ */
+const TEST_BEFORE = Date.parse("2026-12-09T14:30:00Z");
+export const isTestCompany = (row: { settings?: any; created_at?: string | null }) =>
+  typeof row.settings?.test === "boolean" ? row.settings.test : Date.parse(row.created_at ?? "") < TEST_BEFORE;
+
 export const companies = {
   async GET(req: Request) {
     const p = await platformSession(req);
@@ -61,6 +70,7 @@ export const companies = {
           instagram: (accounts ?? []).filter((a: any) => a.company_id === c.id).map((a: any) => ({ name: a.account_name, status: a.status })),
           users: (users ?? []).filter((u: any) => u.company_id === c.id && u.is_active).map((u: any) => ({ id: u.id, name: u.name, role: u.role, login: u.login })),
           current: c.id === p.companyId,
+          test: isTestCompany(c),
         };
       })
     );
@@ -78,19 +88,20 @@ export const overview = {
       supabase.from("security_events").select("severity").eq("reviewed", false),
     ]);
     const plans = await getPlans();
-    const list = await Promise.all((rows ?? []).map((c: any) => describeCompany(c)));
+    const list = await Promise.all((rows ?? []).map(async (c: any) => ({ ...(await describeCompany(c)), test: isTestCompany(c) })));
     const weekAgo = Date.now() - 7 * DAY;
     const byPlan: Record<string, number> = {};
     let mrr = 0;
     for (const c of list) {
       if (c.plan) byPlan[c.plan.name] = (byPlan[c.plan.name] ?? 0) + 1;
-      // Платят активные, не наши (unlimited), не на пробном и не заблокированные.
-      if (c.status === "active" && !c.unlimited && c.plan && !c.blocked) mrr += plans.find((x) => x.code === c.plan!.code)?.price ?? 0;
+      // Платят активные, не наши (unlimited, тестовые), не на пробном и не заблокированные.
+      if (c.status === "active" && !c.unlimited && !c.test && c.plan && !c.blocked) mrr += plans.find((x) => x.code === c.plan!.code)?.price ?? 0;
     }
     return json({
       data: {
         companies: list.length,
-        active: list.filter((c) => c.status === "active" && !c.blocked).length,
+        active: list.filter((c) => c.status === "active" && !c.blocked && !c.test).length,
+        test: list.filter((c) => c.test).length,
         trial: list.filter((c) => c.status === "trial" && !c.blocked).length,
         expired: list.filter((c) => c.status === "expired").length,
         frozen: list.filter((c) => c.blocked === "frozen").length,
@@ -184,6 +195,11 @@ export const action = {
           if (!isSwitch(body.key) || typeof body.on !== "boolean") return json({ error: "Неизвестная функция." }, 400);
           await update({ settings: { ...(c.settings ?? {}), flags: { ...(c.settings?.flags ?? {}), [body.key]: body.on } } });
           console.warn(`[platform] «${c.name}»: ${body.key} ${body.on ? "включено" : "выключено"}`);
+          break;
+        }
+        case "test": {
+          if (typeof body.on !== "boolean") return json({ error: "Укажите, тестовая ли компания." }, 400);
+          await update({ settings: { ...(c.settings ?? {}), test: body.on } });
           break;
         }
         case "delete": {

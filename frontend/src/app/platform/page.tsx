@@ -63,6 +63,8 @@ type Company = {
   instagram: { name: string; status: string }[];
   users: { id: string; name: string; role: string; login: string | null }[];
   current: boolean;
+  /** Своя/тестовая: не считается в выручке. */
+  test: boolean;
 };
 
 type Overview = {
@@ -75,6 +77,7 @@ type Overview = {
   new_7d: number;
   by_plan: Record<string, number>;
   mrr: number;
+  test: number;
   messages_used: number;
   security_open: { high: number; total: number };
 };
@@ -206,6 +209,19 @@ function PlatformPanel() {
     }
   }
 
+  async function setTest(row: Company, on: boolean) {
+    setBusy(row.id);
+    setError("");
+    try {
+      await api("/api/platform/action", { company_id: row.id, action: "test", on });
+      await load();
+    } catch (e: any) {
+      setError(e?.message ?? "Не получилось.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function review(body: { id?: string; company_id?: string }) {
     await api("/api/platform/security", body).catch((e) => setError(e.message));
     load();
@@ -268,7 +284,7 @@ function PlatformPanel() {
             ) : (
               <div className="space-y-3">
                 {filtered.map((c) => (
-                  <CompanyCard key={c.id} c={c} busy={busy === c.id} onEnter={(userId) => enter(c, userId)} onAction={(kind) => setDialog({ kind, company: c })} onSecurity={() => { setTab("security"); }} offForAll={off ?? []} onSwitch={(key, on) => setForCompany(c, key, on)} />
+                  <CompanyCard key={c.id} c={c} busy={busy === c.id} onEnter={(userId) => enter(c, userId)} onAction={(kind) => setDialog({ kind, company: c })} onSecurity={() => { setTab("security"); }} offForAll={off ?? []} onSwitch={(key, on) => setForCompany(c, key, on)} onTest={(on) => setTest(c, on)} />
                 ))}
               </div>
             )}
@@ -397,8 +413,8 @@ function OverviewTab({ overview: o, onOpen }: { overview: Overview | null; onOpe
   if (!o) return <div className="mt-5"><Loading /></div>;
   const tiles: { label: string; value: string; hint?: string; tone?: string; tab?: string }[] = [
     { label: "Компаний", value: fmt.format(o.companies), hint: `+${o.new_7d} за 7 дней`, tab: "companies" },
-    { label: "Платят", value: fmt.format(o.active), hint: `на пробном: ${o.trial}`, tab: "companies" },
-    { label: "Выручка в месяц", value: `${fmt.format(o.mrr)} сум`, hint: "активные платные тарифы" },
+    { label: "Платят", value: fmt.format(o.active), hint: `на пробном: ${o.trial}${o.test ? `, тестовых: ${o.test}` : ""}`, tab: "companies" },
+    { label: "Выручка в месяц", value: `${fmt.format(o.mrr)} сум`, hint: "платные тарифы, без тестовых компаний" },
     { label: "Сообщений бота", value: fmt.format(o.messages_used), hint: "в текущих периодах" },
     { label: "Заморожено / забанено", value: `${o.frozen} / ${o.banned}`, tone: o.frozen + o.banned ? "text-amber-600" : undefined, tab: "companies" },
     { label: "Безопасность", value: fmt.format(o.security_open.total), hint: o.security_open.high ? `серьёзных: ${o.security_open.high}` : "серьёзных нет", tone: o.security_open.high ? "text-red-600" : undefined, tab: "security" },
@@ -431,7 +447,7 @@ function OverviewTab({ overview: o, onOpen }: { overview: Overview | null; onOpe
   );
 }
 
-function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwitch }: { c: Company; busy: boolean; offForAll: string[]; onSwitch: (key: string, on: boolean) => void; onEnter: (userId?: string) => void; onAction: (k: ActionKind) => void; onSecurity: () => void }) {
+function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwitch, onTest }: { c: Company; busy: boolean; offForAll: string[]; onSwitch: (key: string, on: boolean) => void; onTest: (on: boolean) => void; onEnter: (userId?: string) => void; onAction: (k: ActionKind) => void; onSecurity: () => void }) {
   const pct = c.usage.messages_limit ? Math.min(100, Math.round((c.usage.messages_used / c.usage.messages_limit) * 100)) : null;
   return (
     <Card className={cn("p-4", c.blocked === "banned" ? "border-red-300 bg-red-50/40 dark:bg-red-500/5" : c.blocked === "frozen" ? "border-sky-300 bg-sky-50/40 dark:bg-sky-500/5" : c.current && "border-brand ring-1 ring-brand")}>
@@ -440,6 +456,7 @@ function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwit
           <div className="flex flex-wrap items-center gap-2">
             <p className="font-semibold text-slate-900">{c.name}</p>
             <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">{c.unlimited ? "без лимитов" : c.plan ?? "—"}</span>
+            {c.test && <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] text-amber-800">тестовая</span>}
             {c.status === "trial" && <span className="rounded-md bg-brand-soft px-1.5 py-0.5 text-[11px] text-brand">пробный до {date(c.trial_ends_at)}</span>}
             {c.status === "expired" && <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-[11px] text-slate-600">пробный истёк</span>}
             {c.blocked === "frozen" && <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold text-sky-800">заморожена</span>}
@@ -520,6 +537,9 @@ function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwit
           <Button size="sm" variant="outline" onClick={() => onAction("plan")}>Тариф</Button>
           <Button size="sm" variant="outline" onClick={() => onAction("extend")}>
             <CalendarPlus className="h-3.5 w-3.5" /> Продлить
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy} title={c.test ? "Сейчас не считается в выручке" : "Сейчас считается в выручке"} onClick={() => onTest(!c.test)}>
+            {c.test ? "Сделать клиентом" : "Тестовая"}
           </Button>
           <Button size="sm" variant="outline" onClick={() => onAction("messages")}>
             <MessageSquarePlus className="h-3.5 w-3.5" /> Сообщения
