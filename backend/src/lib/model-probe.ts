@@ -2,27 +2,34 @@ import { createAdminClient } from "./supabase/server";
 import { buildSystemInstruction, genAI } from "./gemini";
 
 /**
- * Временный замер (09.12.2026): сколько на самом деле отвечает Gemma 4 31B, если не обрывать
- * запрос через 30 с. Один раз из тика, результат — в логах «[probe]». Удалить после замера.
+ * Временный замер (09.12.2026): как выключить «размышления» у gemini-3.5-flash и насколько
+ * быстрее станет ответ бота. Один раз из тика, результат — в логах «[probe]». Удалить после замера.
  */
 
-const KEY = "model_probe_1";
-const TIMEOUT_MS = 240_000;
-const MODELS = ["gemma-4-31b-it", "gemini-3.5-flash"];
+const KEY = "model_probe_2";
+const TIMEOUT_MS = 120_000;
+const MODEL = "gemini-3.5-flash";
+const VARIANTS: [string, Record<string, unknown> | undefined][] = [
+  ["как сейчас", undefined],
+  ["thinkingLevel=minimal", { thinkingLevel: "minimal" }],
+  ["thinkingLevel=low", { thinkingLevel: "low" }],
+  ["thinkingBudget=0", { thinkingBudget: 0 }],
+];
 
-async function measure(model: string, label: string, system: string | undefined, message: string) {
+async function measure(label: string, thinking: Record<string, unknown> | undefined, system: string | undefined, message: string) {
   const started = Date.now();
   try {
-    const m = genAI.getGenerativeModel({ model, ...(system ? { systemInstruction: system } : {}) }, { timeout: TIMEOUT_MS });
-    const r = await m.generateContent({ contents: [{ role: "user", parts: [{ text: message }] }], generationConfig: { temperature: 0.6, maxOutputTokens: 600 } });
-    const u = r.response.usageMetadata;
+    const m = genAI.getGenerativeModel({ model: MODEL, ...(system ? { systemInstruction: system } : {}) }, { timeout: TIMEOUT_MS });
+    const generationConfig: any = { temperature: 0.6, maxOutputTokens: 600, ...(thinking ? { thinkingConfig: thinking } : {}) };
+    const r = await m.generateContent({ contents: [{ role: "user", parts: [{ text: message }] }], generationConfig });
+    const u: any = r.response.usageMetadata;
     const text = r.response.text();
     console.log(
-      `[probe] ${model} · ${label}: ${((Date.now() - started) / 1000).toFixed(1)} с, токены ${u?.promptTokenCount ?? "?"} → ${u?.candidatesTokenCount ?? "?"}` +
-        `${(u as any)?.thoughtsTokenCount ? ` (+${(u as any).thoughtsTokenCount} на размышления)` : ""}, ответ ${text.length} симв.: «${text.slice(0, 120).replace(/\s+/g, " ")}»`
+      `[probe] ${MODEL} · ${label}: ${((Date.now() - started) / 1000).toFixed(1)} с, токены ${u?.promptTokenCount ?? "?"} → ${u?.candidatesTokenCount ?? "?"}` +
+        ` (+${u?.thoughtsTokenCount ?? 0} на размышления), ответ ${text.length} симв.: «${text.slice(0, 120).replace(/\s+/g, " ")}»`
     );
   } catch (e: any) {
-    console.log(`[probe] ${model} · ${label}: ОШИБКА через ${((Date.now() - started) / 1000).toFixed(1)} с: ${String(e?.message ?? e).slice(0, 300)}`);
+    console.log(`[probe] ${MODEL} · ${label}: ОШИБКА через ${((Date.now() - started) / 1000).toFixed(1)} с: ${String(e?.message ?? e).slice(0, 300)}`);
   }
 }
 
@@ -44,12 +51,6 @@ export async function runModelProbe() {
   const system = account ? await buildSystemInstruction(question, account.id).catch(() => undefined) : undefined;
   console.log(`[probe] старт: промпт бота ${account?.account_name ?? "—"}, ${system?.length ?? 0} симв.`);
 
-  // Все запросы сразу: по очереди не уложились бы во время функции.
-  await Promise.all(
-    MODELS.flatMap((model) => [
-      measure(model, "короткий вопрос без промпта", undefined, "Ответь одним словом: привет"),
-      ...(system ? [measure(model, "настоящий промпт бота", system, question)] : []),
-    ])
-  );
+  await Promise.all(VARIANTS.map(([label, thinking]) => measure(label, thinking, system, question)));
   console.log("[probe] готово");
 }
