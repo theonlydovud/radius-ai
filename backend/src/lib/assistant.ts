@@ -1,5 +1,5 @@
 import { FunctionCallingMode, SchemaType, type Content, type FunctionDeclaration, type Part } from "@google/generative-ai";
-import { genAI, GEMINI_MODEL, withRetry } from "./gemini";
+import { answerText, genAI, GEMINI_MODEL, withRetry } from "./gemini";
 import { companyAi } from "./ai-key";
 import { createAdminClient } from "./supabase/server";
 import { buildLeadStats, fetchLead, fetchLeads, STATUS_GROUPS } from "./leads";
@@ -411,7 +411,7 @@ export async function runAssistant(auth: AuthUser, history: AssistantMessage[], 
 
   let reply = "";
   try {
-    reply = response.text().trim();
+    reply = answerText(response).trim();
   } catch {
     /* ответ без текста */
   }
@@ -430,5 +430,5 @@ export async function transcribeAudio(base64: string, mimeType: string, companyI
       },
     ])
   );
-  return res.response.text().trim();
+  return answerText(res.response).trim();
 }

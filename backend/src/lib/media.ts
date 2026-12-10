@@ -1,6 +1,6 @@
 import type { Part } from "@google/generative-ai";
 import { createAdminClient } from "./supabase/server";
-import { genAI, GEMINI_MODEL, withRetry } from "./gemini";
+import { answerText, genAI, GEMINI_MODEL, withRetry } from "./gemini";
 import { companyAi } from "./ai-key";
 import type { ClientLanguage, LangTurn } from "./language";
 
@@ -132,7 +132,7 @@ async function askAboutFile(prompt: string, data: Buffer, mimeType: string, comp
   const res = await withRetry(() => model.generateContent([{ inlineData: { mimeType, data: data.toString("base64") } }, { text: prompt }]));
   const u = res.response.usageMetadata;
   console.log(`[media] ${mimeType}: токены ${u?.promptTokenCount ?? "?"} → ${u?.candidatesTokenCount ?? "?"}`);
-  return res.response.text().trim();
+  return answerText(res.response).trim();
 }
 
 /** Разобрать один файл: расшифровка голосового или описание картинки. Ошибку не бросает. */

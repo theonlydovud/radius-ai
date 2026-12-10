@@ -378,6 +378,7 @@ export async function withRetry<T>(
     try {
       return await call();
     } catch (err: any) {
+      if (err instanceof LeakedThoughtsError) throw err; // сразу к запасной модели
       const status = err?.status ?? err?.response?.status;
       const text: string = err?.message ?? "";
       const rateLimited = status === 429 || text.includes("429") || text.includes("RESOURCE_EXHAUSTED");
@@ -433,7 +434,11 @@ ${replyLanguageRule(message, history, extra.lang)}`;
         const u = result.response.usageMetadata;
         console.log(`[media] ответ с файлами (${extra.parts.length}): токены ${u?.promptTokenCount ?? "?"} → ${u?.candidatesTokenCount ?? "?"}`);
       }
-      const answer = result.response.text();
+      const answer = answerText(result.response);
+      if (looksLikeThoughts(answer)) {
+        console.warn(`[gemini] ${modelName} прислала размышления вместо ответа — не отправляю: ${answer.slice(0, 120)}`);
+        throw new LeakedThoughtsError();
+      }
       // Страховка: модель могла повторить пометку из истории, клиент её видеть не должен.
       return extra.manager ? answer.split(MANAGER_MARK).join("").replace(/^[\s:]+/, "") : answer;
     }, { retryTimeout: last });
@@ -446,13 +451,13 @@ ${replyLanguageRule(message, history, extra.lang)}`;
   try {
     return await ask(primary, fallbacks.length === 0);
   } catch (err) {
-    if (!isOverloaded(err) && !isTimeout(err) && !(err instanceof GeminiRateLimitError)) throw err;
+    if (!isOverloaded(err) && !isTimeout(err) && !(err instanceof GeminiRateLimitError) && !(err instanceof LeakedThoughtsError)) throw err;
     for (const [i, fallback] of fallbacks.entries()) {
       console.warn(`[gemini] ${primary} ${isTimeout(err) ? "не ответила вовремя" : err instanceof GeminiRateLimitError ? "упёрлась в лимит" : "перегружена"} — пробую ${fallback}`);
       try {
         return await ask(fallback, i === fallbacks.length - 1);
       } catch (e: any) {
-        if (!isOverloaded(e) && !isTimeout(e) && !(e instanceof GeminiRateLimitError) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
+        if (!isOverloaded(e) && !isTimeout(e) && !(e instanceof GeminiRateLimitError) && !(e instanceof LeakedThoughtsError) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
       }
     }
     throw err;
@@ -466,6 +471,29 @@ ${replyLanguageRule(message, history, extra.lang)}`;
  * gemini-3*: Gemma и старые модели этот параметр не знают. Если Google его отвергнет (400),
  * больше не передаём до перезапуска.
  */
+/**
+ * Текст ответа без «размышлений». SDK 0.21 в response.text() склеивает ВСЕ текстовые части, а
+ * Gemma 4 и Gemini 3 отдают размышления отдельными частями с thought: true — клиент получал
+ * черновики модели («Draft 1… Short? Yes.») вместе с ответом. Берём только части без thought.
+ */
+export function answerText(response: { candidates?: { content?: { parts?: any[] } }[] }): string {
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  return parts.filter((p) => typeof p?.text === "string" && !p.thought).map((p) => p.text).join("");
+}
+
+/** Размышления, просочившиеся в сам текст (без пометки thought): клиенту такое не отправляем. */
+export function looksLikeThoughts(text: string) {
+  const marks = text.match(/^\s*[*-]\s+(\*\*)?(Input|Constraint|Role|Context|Tone|Goal|Draft \d|Question|Short\?|Friendly\?)\b/gim);
+  return (marks?.length ?? 0) >= 2;
+}
+
+export class LeakedThoughtsError extends Error {
+  constructor() {
+    super("model returned its reasoning instead of a reply");
+    this.name = "LeakedThoughtsError";
+  }
+}
+
 let thinkingRejected = false;
 function thinkingFor(model: string) {
   const level = (process.env.GEMINI_THINKING_LEVEL ?? "minimal").trim();
@@ -568,7 +596,7 @@ ${conversation}
     // Строгая схема: в обычном JSON-режиме модель заметно часто возвращала битый JSON.
     return await withRetry(async () => {
       const result = await model.generateContent(extractionPrompt);
-      const raw = result.response.text();
+      const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     });
   } catch (err: any) {
@@ -622,7 +650,7 @@ ${conversation}
   try {
     return await withRetry(async () => {
       const result = await model.generateContent(prompt);
-      const raw = result.response.text();
+      const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     });
   } catch (err: any) {
@@ -695,7 +723,7 @@ ${conversation}
   try {
     return await withRetry(async () => {
       const result = await model.generateContent(prompt);
-      const raw = result.response.text();
+      const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     });
   } catch (err: any) {
