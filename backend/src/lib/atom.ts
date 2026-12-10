@@ -70,26 +70,52 @@ export function leadUrl(leadId: string, subdomain?: string | null) {
   return url.toString();
 }
 
-type AtomMessage = { from: string; text: string; at: string };
+type AtomMessage = { from: string; name?: string; text: string; at: string; file_url?: string };
 
-/** Переписка чата заявки по порядку; последние MAX_MESSAGES. */
-async function chatMessages(sessionId: string | null | undefined): Promise<AtomMessage[]> {
+const MEDIA_BUCKET = "chat-media";
+/** Ссылки на файлы живут 30 дней — столько же файл хранится (cleanupMedia); при новом сообщении ссылка обновляется. */
+const FILE_URL_TTL_S = 30 * 86_400;
+
+/** Время по Ташкенту (UTC+5, без перехода на летнее): 2026-12-10T14:05:00+05:00. */
+export function tashkentTime(value: string) {
+  const ms = Date.parse(value);
+  return new Date(ms + 5 * 3_600_000).toISOString().replace(/\.\d{3}Z$/, "+05:00");
+}
+
+/**
+ * Переписка чата заявки по порядку (последние MAX_MESSAGES): от кого, имя, текст, время и ссылка
+ * на файл. Файл без текста — text пустой и file_url; если ссылки нет — «[вложение]».
+ * Несколько файлов в одном сообщении — отдельными элементами с тем же временем.
+ */
+async function chatMessages(sessionId: string | null | undefined, clientName?: string | null): Promise<AtomMessage[]> {
   if (!sessionId) return [];
-  const { data, error } = await createAdminClient()
-    .from("messages")
-    .select("sender, text, media, created_at")
-    .eq("session_id", sessionId)
-    .order("created_at", { ascending: false })
-    .limit(MAX_MESSAGES);
+  const supabase = createAdminClient();
+  const { data, error } = await supabase.from("messages").select("*").eq("session_id", sessionId).order("created_at", { ascending: false }).limit(MAX_MESSAGES);
   if (error) throw new Error(error.message);
-  return (data ?? [])
-    .reverse()
-    .map((m: any) => ({
-      from: FROM[m.sender] ?? "client",
-      text: text(m.text) ?? (Array.isArray(m.media) && m.media.length ? "[вложение]" : ""),
-      at: new Date(m.created_at).toISOString(),
-    }))
-    .filter((m: AtomMessage) => m.text);
+  const rows = (data ?? []).reverse();
+
+  const paths = rows.flatMap((m: any) => (Array.isArray(m.media) ? m.media : [])).flatMap((x: any) => (x?.path ? [String(x.path)] : []));
+  const urls = new Map<string, string>();
+  if (paths.length) {
+    const { data: signed } = await supabase.storage.from(MEDIA_BUCKET).createSignedUrls(paths, FILE_URL_TTL_S);
+    for (const d of (signed ?? []) as any[]) if (d?.signedUrl && !d.error && /^https:/i.test(d.signedUrl)) urls.set(d.path, d.signedUrl);
+  }
+
+  const out: AtomMessage[] = [];
+  for (const m of rows as any[]) {
+    const from = FROM[m.sender] ?? "client";
+    const name = from === "client" ? text(clientName) : from === "manager" ? text(m.author) : undefined;
+    const base = { from, ...(name ? { name } : {}), at: tashkentTime(m.created_at) };
+    const files = (Array.isArray(m.media) ? m.media : []).map((x: any) => (x?.path ? urls.get(String(x.path)) : undefined)).filter(Boolean) as string[];
+    const body = text(m.text) ?? "";
+    if (!files.length) {
+      const t = body || (Array.isArray(m.media) && m.media.length ? "[вложение]" : "");
+      if (t) out.push({ ...base, text: t });
+      continue;
+    }
+    files.forEach((url, i) => out.push({ ...base, text: i === 0 ? body : "", file_url: url }));
+  }
+  return out;
 }
 
 const text = (v: unknown) => {
@@ -187,7 +213,7 @@ export async function syncLeadToAtom(leadId: string): Promise<AtomResult | null>
 
   const result = await sendLeadToAtom(lead, {
     url: leadUrl(String(lead.id), allowed.get(String(lead.company_id))),
-    messages: await chatMessages(lead.session_id),
+    messages: await chatMessages(lead.session_id, lead.client_name),
   });
   if (result.ok) console.log(`[atom] заявка ${leadId.slice(0, 8)} → ${result.status ?? "ok"}${result.deal_code ? `, сделка ${result.deal_code}` : ""}`);
   const code = text(result.deal_code);
