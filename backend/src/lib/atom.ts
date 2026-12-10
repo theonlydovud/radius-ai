@@ -271,7 +271,8 @@ export function queueAtomForSession(sessionId: string | null | undefined) {
   void background(find(), "atom");
 }
 
-const BACKFILL_KEY = "atom_backfill";
+// v2 (2026-12-10): ещё раз выгрузить открытые заявки — уже со ссылкой и перепиской.
+const BACKFILL_KEY = "atom_backfill_v2";
 
 /**
  * Разовая выгрузка открытых заявок (новые, в работе, со ставкой) — из тика, один раз после
