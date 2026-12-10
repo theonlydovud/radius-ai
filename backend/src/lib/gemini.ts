@@ -13,6 +13,9 @@ export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 // Без таймаута зависший запрос навсегда блокировал очередь этого чата.
 // 60 с: в часы нагрузки у Google даже gemini-3.5-flash отвечает ~40 с (замер 09.12.2026).
 const REQUEST_TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS) || 60_000;
+/** Сколько ждать модель, после которой в цепочке есть другие: дольше — лучше спросить следующую. */
+const CHAIN_TIMEOUT_MS = Number(process.env.GEMINI_CHAIN_TIMEOUT_MS) || 25_000;
+const timeoutFor = (last: boolean) => (last ? REQUEST_TIMEOUT_MS : Math.min(CHAIN_TIMEOUT_MS, REQUEST_TIMEOUT_MS));
 const MAX_ATTEMPTS = 3;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
@@ -387,7 +390,8 @@ export async function withRetry<T>(
       const rateLimited = status === 429 || text.includes("429") || text.includes("RESOURCE_EXHAUSTED");
       const overloaded = isOverloaded(err);
       if (!rateLimited && !overloaded && typeof status === "number" && status >= 400 && status < 500) throw err;
-      if (!retryTimeout && isTimeout(err)) throw err;
+      // Есть следующая модель — перегрузку и таймаут не пережидаем, сразу к ней.
+      if (!retryTimeout && (isTimeout(err) || overloaded)) throw err;
       if (!retryTimeout && rateLimited) throw new GeminiRateLimitError(text);
       // Перегрузку у Google пережидаем дольше: на одну попытку больше, паузы 3, 6, 9 с.
       if (attempt >= (overloaded ? MAX_ATTEMPTS + 1 : MAX_ATTEMPTS)) throw rateLimited ? new GeminiRateLimitError(text) : err;
@@ -428,7 +432,7 @@ ${replyLanguageRule(message, history, extra.lang)}`;
     }
   };
   const askOnce = (modelName: string, last: boolean) => {
-    const model = (ai?.client ?? genAI).getGenerativeModel({ model: modelName, systemInstruction: instruction }, { timeout: REQUEST_TIMEOUT_MS });
+    const model = (ai?.client ?? genAI).getGenerativeModel({ model: modelName, systemInstruction: instruction }, { timeout: timeoutFor(last) });
     return withRetry(async () => {
       const chat = model.startChat({ history: chatHistory, generationConfig: { temperature: 0.6, maxOutputTokens: 600, ...thinkingFor(modelName) } as any });
       const text = withLanguageHint(message, history, extra.lang);
@@ -456,7 +460,7 @@ ${replyLanguageRule(message, history, extra.lang)}`;
  * кончился лимит или она перегружена, отвечает следующая. Ждём и повторяем только на последней,
  * иначе клиент ждал бы на каждой. Перегрузка и минутный лимит — запасная отвечает только на этот
  * запрос, следующий снова идёт к основной. Пропускаем на время (на этом инстансе) только модель,
- * которая молчит по минуте (30 с), у которой кончился дневной лимит (15 мин) или которой нет (1 ч).
+ * которая не ответила вовремя (2 мин), у которой кончился дневной лимит (15 мин) или которой нет (1 ч).
  */
 export async function onModels<T>(ai: CompanyAi | null | undefined, run: (model: string, last: boolean) => Promise<T>): Promise<T> {
   const client: object = ai?.client ?? genAI;
@@ -478,7 +482,7 @@ export async function onModels<T>(ai: CompanyAi | null | undefined, run: (model:
       const switchable = isOverloaded(err) || isTimeout(err) || err instanceof GeminiRateLimitError || err instanceof LeakedThoughtsError || missing;
       if (!switchable) throw first ?? err;
       first ??= err;
-      const restMs = missing ? 3_600_000 : err instanceof GeminiRateLimitError ? (err.daily ? 15 * 60_000 : 0) : isTimeout(err) ? 30_000 : 0;
+      const restMs = missing ? 3_600_000 : err instanceof GeminiRateLimitError ? (err.daily ? 15 * 60_000 : 0) : isTimeout(err) ? 120_000 : 0;
       if (restMs) resting.set(model, Date.now() + restMs);
       const why = missing ? "нет такой модели" : isTimeout(err) ? "не ответила вовремя" : err instanceof GeminiRateLimitError ? (err.daily ? "кончился дневной лимит" : "упёрлась в лимит") : err instanceof LeakedThoughtsError ? "прислала размышления" : "перегружена";
       if (i < models.length - 1) console.warn(`[gemini] ${model}: ${why} — пробую ${models[i + 1]}`);
@@ -548,7 +552,7 @@ export function isTimeout(err: any) {
  * цепочка пропускает сама (404).
  */
 const DEFAULT_CHAIN = [
-  "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash",
+  "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview",
   "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite",
   "gemma-4-31b-it", "gemma-4-26b-a4b-it",
 ].join(",");
@@ -595,9 +599,9 @@ const LEAD_SCHEMA: ResponseSchema = {
  * null — модель не ответила: вызывающий код сам решает, когда попробовать снова.
  */
 export async function extractLeadFieldsWithGemini(conversation: string, companyName: string, ai?: CompanyAi | null): Promise<Record<string, unknown> | null> {
-  const modelFor = (name: string) => (ai?.client ?? genAI).getGenerativeModel(
+  const modelFor = (name: string, last: boolean) => (ai?.client ?? genAI).getGenerativeModel(
     { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: LEAD_SCHEMA, temperature: 0 } },
-    { timeout: REQUEST_TIMEOUT_MS }
+    { timeout: timeoutFor(last) }
   );
 
   const extractionPrompt = `${managerFacts(conversation)}Ты извлекаешь данные заявки на грузоперевозку из переписки клиента с ботом логистической компании «${companyName}».
@@ -632,7 +636,7 @@ ${conversation}
   try {
     // Строгая схема: в обычном JSON-режиме модель заметно часто возвращала битый JSON.
     return await onModels(ai, (name, last) => withRetry(async () => {
-      const result = await modelFor(name).generateContent(extractionPrompt);
+      const result = await modelFor(name, last).generateContent(extractionPrompt);
       const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     }, { retryTimeout: last }));
@@ -657,9 +661,9 @@ const GENERIC_LEAD_SCHEMA: ResponseSchema = {
  * Отрасль любая — магазин, школа, клиника, услуги. null — модель не ответила.
  */
 export async function extractGenericLeadWithGemini(conversation: string, companyName: string, ai?: CompanyAi | null): Promise<Record<string, unknown> | null> {
-  const modelFor = (name: string) => (ai?.client ?? genAI).getGenerativeModel(
+  const modelFor = (name: string, last: boolean) => (ai?.client ?? genAI).getGenerativeModel(
     { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: GENERIC_LEAD_SCHEMA, temperature: 0 } },
-    { timeout: REQUEST_TIMEOUT_MS }
+    { timeout: timeoutFor(last) }
   );
 
   const prompt = `${managerFacts(conversation)}Ты извлекаешь заявку из переписки клиента с ботом компании «${companyName}» в Instagram Direct.
@@ -683,7 +687,7 @@ ${conversation}
 
   try {
     return await onModels(ai, (name, last) => withRetry(async () => {
-      const result = await modelFor(name).generateContent(prompt);
+      const result = await modelFor(name, last).generateContent(prompt);
       const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     }, { retryTimeout: last }));
@@ -720,9 +724,9 @@ export async function extractPartnerWithGemini(
   cargo: boolean,
   ai?: CompanyAi | null
 ): Promise<Record<string, unknown> | null> {
-  const modelFor = (name: string) => (ai?.client ?? genAI).getGenerativeModel(
+  const modelFor = (name: string, last: boolean) => (ai?.client ?? genAI).getGenerativeModel(
     { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: PARTNER_SCHEMA, temperature: 0 } },
-    { timeout: REQUEST_TIMEOUT_MS }
+    { timeout: timeoutFor(last) }
   );
 
   const who = cargo
@@ -753,7 +757,7 @@ ${conversation}
 
   try {
     return await onModels(ai, (name, last) => withRetry(async () => {
-      const result = await modelFor(name).generateContent(prompt);
+      const result = await modelFor(name, last).generateContent(prompt);
       const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     }, { retryTimeout: last }));
