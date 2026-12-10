@@ -1,3 +1,4 @@
+import { queueAtomForSession } from "../lib/atom";
 import { createAdminClient } from "../lib/supabase/server";
 import type { RouteContext } from "../index";
 import { ownsSession } from "../lib/tenant";
@@ -114,6 +115,7 @@ export async function POST(req: Request, ctx?: RouteContext) {
       .from("messages")
       .insert({ session_id: session.id, sender: "manager", text: body.text, ...(auto ? { source: "crm", author: name } : {}) });
     if (saveError) console.error(`[messages] ответ менеджера отправлен, но не сохранён: ${saveError.message}`);
+    else queueAtomForSession(session.id);
     return Response.json({ success: true });
   }
 
@@ -128,5 +130,6 @@ export async function POST(req: Request, ctx?: RouteContext) {
     .single();
 
   if (error) return Response.json({ error: error.message }, { status: 500 });
+  queueAtomForSession(body.session_id);
   return Response.json({ data });
 }

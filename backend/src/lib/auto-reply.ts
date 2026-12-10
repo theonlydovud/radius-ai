@@ -1,3 +1,4 @@
+import { queueAtomForSession } from "./atom";
 import { createAdminClient } from "./supabase/server";
 import { buildSystemInstruction, GeminiRateLimitError, sendToGemini } from "./gemini";
 import { getHistory, getOrCreateSession, maybeCreateOrUpdateLead } from "./conversation";
@@ -107,6 +108,7 @@ export async function replyToPending(options: {
   console.log(`${tag} ответ отправлен (${sent.length} симв., на ${pending.split("\n").length} сообщ.)`);
 
   await supabase.from("messages").insert({ session_id: session.id, sender: "ai", text: sent });
+  queueAtomForSession(session.id);
   await countBotReply(company, notifyDexaAdmins);
   await maybeCreateOrUpdateLead(supabase, session.id, session.client_name, [...before, { role: "user", text: pending }], sent, company);
 }

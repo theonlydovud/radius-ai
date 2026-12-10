@@ -1,11 +1,15 @@
 import { createAdminClient } from "./supabase/server";
 import { background, sleep } from "./background";
+import { frontendUrl } from "./urls";
 
 /**
  * Заявки Radius Logistics → их внутренняя система ATOM (связь односторонняя).
  * ATOM находит заявку по id: повторная отправка не создаёт дубль, а обновляет её; пустые поля
  * не отправляем, чтобы они не затёрли сохранённое в ATOM. При «Продано» ATOM создаёт сделку и
  * возвращает deal_code — он сохраняется в collected_data.atom_deal_code и виден в карточке заявки.
+ *
+ * Вместе с заявкой уходят ссылка на неё в Dexa (url) и вся переписка (messages); заявка
+ * отправляется заново при каждом новом сообщении в чате (queueAtomForSession).
  *
  * Только компании из ATOM_COMPANY_LOGINS (по умолчанию radius_logistics): заявки других компаний
  * в ATOM уходить не должны. Без ATOM_DEXA_KEY отправка выключена.
@@ -40,21 +44,52 @@ const REASON: Record<string, string> = {
 
 const LEAD_SELECT =
   "id, company_id, kind, status, client_name, client_phone, collected_data, created_at, deal_type, deal_price, " +
-  "lost_reason, lost_comment, taken_by, managers(name), chat_sessions(accounts(platform))";
+  "lost_reason, lost_comment, taken_by, session_id, managers(name), chat_sessions(accounts(platform))";
+const MAX_MESSAGES = 1000;
+const FROM: Record<string, string> = { user: "client", ai: "bot", manager: "manager" };
 
 export type AtomResult = { ok: boolean; lead_id?: string; status?: string; deal_code?: string; error?: string; [k: string]: unknown };
 
 const key = () => process.env.ATOM_DEXA_KEY?.trim() || "";
 const logins = () => (process.env.ATOM_COMPANY_LOGINS ?? "radius_logistics").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
 
-/** Компании, чьи заявки уходят в ATOM: id → да/нет, кэш на 5 минут. */
-let companies: { ids: Set<string>; at: number } | null = null;
+/** Компании, чьи заявки уходят в ATOM: id → поддомен (для ссылки на заявку), кэш на 5 минут. */
+let companies: { ids: Map<string, string | null>; at: number } | null = null;
 async function atomCompanies() {
   if (companies && Date.now() - companies.at < 300_000) return companies.ids;
-  const { data, error } = await createAdminClient().from("companies").select("id").in("login", logins());
+  const { data, error } = await createAdminClient().from("companies").select("id, subdomain").in("login", logins());
   if (error) throw new Error(error.message);
-  companies = { ids: new Set((data ?? []).map((c: any) => String(c.id))), at: Date.now() };
+  companies = { ids: new Map((data ?? []).map((c: any) => [String(c.id), c.subdomain ? String(c.subdomain) : null])), at: Date.now() };
   return companies.ids;
+}
+
+/** Ссылка на заявку в панели компании: radius.dexa.uz/leads?lead=… (без поддомена — dexa.uz). */
+export function leadUrl(leadId: string, subdomain?: string | null) {
+  const url = new URL(frontendUrl(`/leads?lead=${encodeURIComponent(leadId)}`));
+  if (subdomain && !url.hostname.startsWith(`${subdomain}.`) && url.hostname !== "localhost") url.hostname = `${subdomain}.${url.hostname}`;
+  return url.toString();
+}
+
+type AtomMessage = { from: string; text: string; at: string };
+
+/** Переписка чата заявки по порядку; последние MAX_MESSAGES. */
+async function chatMessages(sessionId: string | null | undefined): Promise<AtomMessage[]> {
+  if (!sessionId) return [];
+  const { data, error } = await createAdminClient()
+    .from("messages")
+    .select("sender, text, media, created_at")
+    .eq("session_id", sessionId)
+    .order("created_at", { ascending: false })
+    .limit(MAX_MESSAGES);
+  if (error) throw new Error(error.message);
+  return (data ?? [])
+    .reverse()
+    .map((m: any) => ({
+      from: FROM[m.sender] ?? "client",
+      text: text(m.text) ?? (Array.isArray(m.media) && m.media.length ? "[вложение]" : ""),
+      at: new Date(m.created_at).toISOString(),
+    }))
+    .filter((m: AtomMessage) => m.text);
 }
 
 const text = (v: unknown) => {
@@ -81,7 +116,7 @@ function reason(code: unknown, comment: unknown) {
 }
 
 /** Заявка Dexa → p_lead для ATOM. Пустые поля выкидываются. */
-export function atomPayload(lead: any) {
+export function atomPayload(lead: any, extra: { url?: string; messages?: AtomMessage[] } = {}) {
   const d = lead.collected_data ?? {};
   const platform = lead.chat_sessions?.accounts?.platform;
   const price = lead.deal_price === null || lead.deal_price === undefined || lead.deal_price === "" ? NaN : Number(lead.deal_price);
@@ -101,6 +136,8 @@ export function atomPayload(lead: any) {
     rate: Number.isFinite(price) && price > 0 ? price : undefined,
     close_reason: lead.status === "not_sold" ? reason(lead.lost_reason, lead.lost_comment) : undefined,
     created_at: text(lead.created_at) ? new Date(lead.created_at).toISOString() : undefined,
+    url: text(extra.url),
+    messages: extra.messages?.length ? extra.messages : undefined,
   };
   return Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined));
 }
@@ -109,10 +146,10 @@ export function atomPayload(lead: any) {
  * Отправить заявку в ATOM. Сеть упала или ATOM ответил 5xx/429 — ещё 3 попытки с паузой;
  * ошибка в данных (4xx) не повторяется. Никогда не бросает: результат или { ok: false, error }.
  */
-export async function sendLeadToAtom(lead: any): Promise<AtomResult> {
+export async function sendLeadToAtom(lead: any, extra: Parameters<typeof atomPayload>[1] = {}): Promise<AtomResult> {
   const secret = key();
   if (!secret) return { ok: false, error: "ATOM_DEXA_KEY не задан" };
-  const body = JSON.stringify({ p_key: secret, p_lead: atomPayload(lead) });
+  const body = JSON.stringify({ p_key: secret, p_lead: atomPayload(lead, extra) });
   let last = "";
   for (let attempt = 0; attempt <= RETRIES; attempt++) {
     if (attempt) await sleep(RETRY_PAUSE_MS[attempt - 1] ?? 8_000);
@@ -145,9 +182,13 @@ export async function syncLeadToAtom(leadId: string): Promise<AtomResult | null>
   const supabase = createAdminClient();
   const { data: lead, error } = await supabase.from("leads").select(LEAD_SELECT).eq("id", leadId).maybeSingle();
   if (error) throw new Error(error.message);
-  if (!lead || (lead.kind ?? "client") !== "client" || !(await atomCompanies()).has(String(lead.company_id))) return null;
+  const allowed = await atomCompanies();
+  if (!lead || (lead.kind ?? "client") !== "client" || !allowed.has(String(lead.company_id))) return null;
 
-  const result = await sendLeadToAtom(lead);
+  const result = await sendLeadToAtom(lead, {
+    url: leadUrl(String(lead.id), allowed.get(String(lead.company_id))),
+    messages: await chatMessages(lead.session_id),
+  });
   if (result.ok) console.log(`[atom] заявка ${leadId.slice(0, 8)} → ${result.status ?? "ok"}${result.deal_code ? `, сделка ${result.deal_code}` : ""}`);
   const code = text(result.deal_code);
   if (code && lead.collected_data?.atom_deal_code !== code) {
@@ -158,10 +199,50 @@ export async function syncLeadToAtom(leadId: string): Promise<AtomResult | null>
   return result;
 }
 
-/** То же в фоне: вызывающий не ждёт ATOM. */
+/**
+ * То же в фоне: вызывающий не ждёт ATOM. Если по заявке уже идёт отправка, ещё одну не начинаем
+ * параллельно, а повторяем после неё со свежими данными: так ATOM не получит старую переписку
+ * позже новой (на одном инстансе).
+ */
+const inflight = new Map<string, boolean>();
 export function queueAtom(leadId: string | null | undefined) {
   if (!leadId || !key()) return;
-  void background(syncLeadToAtom(leadId), "atom");
+  if (inflight.has(leadId)) {
+    inflight.set(leadId, true);
+    return;
+  }
+  inflight.set(leadId, false);
+  const run = async () => {
+    try {
+      do {
+        inflight.set(leadId, false);
+        await syncLeadToAtom(leadId);
+      } while (inflight.get(leadId));
+    } finally {
+      inflight.delete(leadId);
+    }
+  };
+  void background(run(), "atom");
+}
+
+/** Новое сообщение в чате → последняя заявка этого чата заново уходит в ATOM с полной перепиской. */
+export function queueAtomForSession(sessionId: string | null | undefined) {
+  if (!sessionId || !key()) return;
+  const find = async () => {
+    const ids = [...(await atomCompanies()).keys()];
+    if (!ids.length) return;
+    const { data, error } = await createAdminClient()
+      .from("leads")
+      .select("id")
+      .eq("session_id", sessionId)
+      .or("kind.is.null,kind.eq.client")
+      .in("company_id", ids)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (error) throw new Error(error.message);
+    if (data?.[0]?.id) queueAtom(String(data[0].id));
+  };
+  void background(find(), "atom");
 }
 
 const BACKFILL_KEY = "atom_backfill";
@@ -180,7 +261,7 @@ export async function backfillAtom(force = false) {
   // Отметка до выгрузки: следующий тик через минуту не начнёт её второй раз.
   await supabase.from("app_settings").upsert({ key: BACKFILL_KEY, value: { started_at: new Date().toISOString() }, updated_at: new Date().toISOString() });
 
-  const ids = [...(await atomCompanies())];
+  const ids = [...(await atomCompanies()).keys()];
   if (!ids.length) return { skipped: "компаний для ATOM не найдено" };
   const { data: leads, error } = await supabase
     .from("leads")

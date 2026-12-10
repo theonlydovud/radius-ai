@@ -1,3 +1,4 @@
+import { queueAtomForSession } from "./atom";
 import { screen } from "./security";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createAdminClient } from "./supabase/server";
@@ -561,6 +562,7 @@ async function receiveHumanEcho(
     if (error.code !== "23505") console.error(`[ig] сообщение человека не сохранено: ${error.message}`);
     return;
   }
+  queueAtomForSession(session.id);
   if (media.length) await attachMedia({ messageId: inserted.id, sessionId: session.id, accountId: account.id, companyId: company.id, text, incoming: media });
 }
 
@@ -587,6 +589,7 @@ async function receiveInstagramMessage(account: IgAccount, company: AuthCompany 
     return;
   }
   console.log(`${tag} сообщение от ${senderId}: «${text.slice(0, 60)}»${media.length ? ` + вложения: ${media.map((m) => m.kind).join(", ")}` : ""}`);
+  queueAtomForSession(session.id);
   const messageId: string = inserted.id;
   const check = (t: string) => screen(t, { companyId: account.company_id, source: "client", accountId: account.id, sessionId: session.id });
   const full = media.length
