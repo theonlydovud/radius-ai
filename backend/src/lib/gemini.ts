@@ -353,9 +353,12 @@ const MANAGER_RULES = `## С КЛИЕНТОМ УЖЕ ГОВОРИЛ МЕНЕДЖ
 Пример показывает только подход: отвечай по делу своей компании и на языке клиента.`;
 
 export class GeminiRateLimitError extends Error {
-  constructor() {
+  /** Кончился дневной лимит модели (сброс в полночь по Тихоокеанскому времени), а не минутный. */
+  daily: boolean;
+  constructor(detail = "") {
     super("RATE_LIMIT");
     this.name = "GeminiRateLimitError";
+    this.daily = /PerDay/i.test(detail);
   }
 }
 
@@ -385,9 +388,9 @@ export async function withRetry<T>(
       const overloaded = isOverloaded(err);
       if (!rateLimited && !overloaded && typeof status === "number" && status >= 400 && status < 500) throw err;
       if (!retryTimeout && isTimeout(err)) throw err;
-      if (!retryTimeout && rateLimited) throw new GeminiRateLimitError();
+      if (!retryTimeout && rateLimited) throw new GeminiRateLimitError(text);
       // Перегрузку у Google пережидаем дольше: на одну попытку больше, паузы 3, 6, 9 с.
-      if (attempt >= (overloaded ? MAX_ATTEMPTS + 1 : MAX_ATTEMPTS)) throw rateLimited ? new GeminiRateLimitError() : err;
+      if (attempt >= (overloaded ? MAX_ATTEMPTS + 1 : MAX_ATTEMPTS)) throw rateLimited ? new GeminiRateLimitError(text) : err;
 
       const suggestedSec = Number(text.match(/retry in ([\d.]+)s/i)?.[1]);
       const waitMs = rateLimited ? Math.min(((suggestedSec || 20) + 1) * 1000, MAX_RATE_LIMIT_WAIT_MS) : overloaded ? attempt * 3000 : attempt * 1500;
@@ -418,8 +421,8 @@ ${replyLanguageRule(message, history, extra.lang)}`;
     try {
       return await askOnce(modelName, last);
     } catch (e) {
-      if (!isThinkingRejected(e) || thinkingRejected) throw e;
-      thinkingRejected = true;
+      if (!isThinkingRejected(e) || thinkingRejected.has(modelName)) throw e;
+      thinkingRejected.add(modelName);
       console.warn(`[gemini] ${modelName} не принимает thinkingLevel — отвечаю без него: ${String((e as any)?.message ?? e).slice(0, 200)}`);
       return askOnce(modelName, last);
     }
@@ -444,24 +447,51 @@ ${replyLanguageRule(message, history, extra.lang)}`;
     }, { retryTimeout: last });
   };
 
-  // Основная модель перегружена или не ответила вовремя — сразу пробуем запасные: у них свои мощности.
-  // Таймаут повторяем только у последней модели, иначе клиент ждёт по 30 с на каждую попытку.
-  const primary = ai?.model ?? GEMINI_MODEL;
-  const fallbacks = FALLBACK_MODELS.filter((m) => m !== primary);
-  try {
-    return await ask(primary, fallbacks.length === 0);
-  } catch (err) {
-    if (!isOverloaded(err) && !isTimeout(err) && !(err instanceof GeminiRateLimitError) && !(err instanceof LeakedThoughtsError)) throw err;
-    for (const [i, fallback] of fallbacks.entries()) {
-      console.warn(`[gemini] ${primary} ${isTimeout(err) ? "не ответила вовремя" : err instanceof GeminiRateLimitError ? "упёрлась в лимит" : "перегружена"} — пробую ${fallback}`);
-      try {
-        return await ask(fallback, i === fallbacks.length - 1);
-      } catch (e: any) {
-        if (!isOverloaded(e) && !isTimeout(e) && !(e instanceof GeminiRateLimitError) && !(e instanceof LeakedThoughtsError) && !/not found|404/i.test(String(e?.message ?? ""))) throw e;
-      }
+  return onModels(ai, ask);
+}
+
+/**
+ * Цепочка моделей: основная (ai.model или GEMINI_MODEL), затем GEMINI_FALLBACK_MODELS по порядку —
+ * сначала все flash, Gemma в самом конце. У каждой модели Google свои лимиты, так что, пока у одной
+ * кончился лимит или она перегружена, отвечает следующая. Ждём и повторяем только на последней,
+ * иначе клиент ждал бы на каждой. Модель, которая упёрлась в лимит, не ответила или которой нет,
+ * на время пропускаем (на этом инстансе), чтобы следующие сообщения не тратили на неё время.
+ */
+export async function onModels<T>(ai: CompanyAi | null | undefined, run: (model: string, last: boolean) => Promise<T>): Promise<T> {
+  const client: object = ai?.client ?? genAI;
+  const resting = restingFor(client);
+  const now = Date.now();
+  const all = [...new Set([ai?.model ?? GEMINI_MODEL, ...FALLBACK_MODELS])];
+  // Все модели «отдыхают» — всё равно пробуем все: лимит мог уже сброситься.
+  const chain = all.filter((m) => (resting.get(m) ?? 0) <= now);
+  const models = chain.length ? chain : all;
+  let first: unknown;
+  const started = Date.now();
+  for (const [i, model] of models.entries()) {
+    // Vercel обрывает функцию через 300 с: если модели одна за другой молчат по минуте, вовремя сдаёмся.
+    if (first && Date.now() - started > 200_000) break;
+    try {
+      return await run(model, i === models.length - 1);
+    } catch (err: any) {
+      const missing = /not found|404/i.test(String(err?.message ?? ""));
+      const switchable = isOverloaded(err) || isTimeout(err) || err instanceof GeminiRateLimitError || err instanceof LeakedThoughtsError || missing;
+      if (!switchable) throw first ?? err;
+      first ??= err;
+      const restMs = missing ? 3_600_000 : err instanceof GeminiRateLimitError ? (err.daily ? 15 * 60_000 : 60_000) : 30_000;
+      resting.set(model, Date.now() + restMs);
+      const why = missing ? "нет такой модели" : isTimeout(err) ? "не ответила вовремя" : err instanceof GeminiRateLimitError ? (err.daily ? "кончился дневной лимит" : "упёрлась в лимит") : err instanceof LeakedThoughtsError ? "прислала размышления" : "перегружена";
+      if (i < models.length - 1) console.warn(`[gemini] ${model}: ${why} — пробую ${models[i + 1]}`);
+      else console.error(`[gemini] ${model}: ${why} — моделей больше нет`);
     }
-    throw err;
   }
+  throw first;
+}
+
+const restingByClient = new WeakMap<object, Map<string, number>>();
+function restingFor(client: object) {
+  let map = restingByClient.get(client);
+  if (!map) restingByClient.set(client, (map = new Map()));
+  return map;
 }
 
 /**
@@ -469,7 +499,7 @@ ${replyLanguageRule(message, history, extra.lang)}`;
  * «привет» (+10 с к ответу), а размышления ещё и съедают лимит maxOutputTokens. Ответу клиенту
  * они не нужны: GEMINI_THINKING_LEVEL (по умолчанию minimal; off — не передавать). Только моделям
  * gemini-3*: Gemma и старые модели этот параметр не знают. Если Google его отвергнет (400),
- * больше не передаём до перезапуска.
+ * этой модели больше не передаём до перезапуска.
  */
 /**
  * Текст ответа без «размышлений». SDK 0.21 в response.text() склеивает ВСЕ текстовые части, а
@@ -494,10 +524,10 @@ export class LeakedThoughtsError extends Error {
   }
 }
 
-let thinkingRejected = false;
+const thinkingRejected = new Set<string>();
 function thinkingFor(model: string) {
   const level = (process.env.GEMINI_THINKING_LEVEL ?? "minimal").trim();
-  if (thinkingRejected || !level || level === "off" || !/^gemini-3/.test(model)) return {};
+  if (thinkingRejected.has(model) ||!level || level === "off" || !/^gemini-3/.test(model)) return {};
   return { thinkingConfig: { thinkingLevel: level } };
 }
 function isThinkingRejected(err: any) {
@@ -511,8 +541,17 @@ export function isTimeout(err: any) {
   return /aborted|timed? ?out|ETIMEDOUT/i.test(String(err?.message ?? ""));
 }
 
-/** Запасные модели на случай перегрузки основной (GEMINI_FALLBACK_MODELS — через запятую). */
-const FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS || "gemini-3.5-flash,gemini-2.5-flash")
+/**
+ * Запасные модели после основной, по порядку (GEMINI_FALLBACK_MODELS — через запятую). Сначала все
+ * flash, потом flash-lite, Gemma в самом конце: она медленная. Модели, которой у Google нет,
+ * цепочка пропускает сама (404).
+ */
+const DEFAULT_CHAIN = [
+  "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-3-flash-preview", "gemini-2.5-flash",
+  "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite",
+  "gemma-4-31b-it", "gemma-4-26b-a4b-it",
+].join(",");
+const FALLBACK_MODELS = (process.env.GEMINI_FALLBACK_MODELS || DEFAULT_CHAIN)
   .split(",")
   .map((m) => m.trim())
   .filter(Boolean);
@@ -555,11 +594,8 @@ const LEAD_SCHEMA: ResponseSchema = {
  * null — модель не ответила: вызывающий код сам решает, когда попробовать снова.
  */
 export async function extractLeadFieldsWithGemini(conversation: string, companyName: string, ai?: CompanyAi | null): Promise<Record<string, unknown> | null> {
-  const model = (ai?.client ?? genAI).getGenerativeModel(
-    {
-      model: ai?.model ?? GEMINI_MODEL,
-      generationConfig: { responseMimeType: "application/json", responseSchema: LEAD_SCHEMA, temperature: 0 },
-    },
+  const modelFor = (name: string) => (ai?.client ?? genAI).getGenerativeModel(
+    { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: LEAD_SCHEMA, temperature: 0 } },
     { timeout: REQUEST_TIMEOUT_MS }
   );
 
@@ -594,11 +630,11 @@ ${conversation}
 
   try {
     // Строгая схема: в обычном JSON-режиме модель заметно часто возвращала битый JSON.
-    return await withRetry(async () => {
-      const result = await model.generateContent(extractionPrompt);
+    return await onModels(ai, (name, last) => withRetry(async () => {
+      const result = await modelFor(name).generateContent(extractionPrompt);
       const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-    });
+    }, { retryTimeout: last }));
   } catch (err: any) {
     console.error("[Gemini Lead Extraction] Error:", err?.message);
     return null;
@@ -620,11 +656,8 @@ const GENERIC_LEAD_SCHEMA: ResponseSchema = {
  * Отрасль любая — магазин, школа, клиника, услуги. null — модель не ответила.
  */
 export async function extractGenericLeadWithGemini(conversation: string, companyName: string, ai?: CompanyAi | null): Promise<Record<string, unknown> | null> {
-  const model = (ai?.client ?? genAI).getGenerativeModel(
-    {
-      model: ai?.model ?? GEMINI_MODEL,
-      generationConfig: { responseMimeType: "application/json", responseSchema: GENERIC_LEAD_SCHEMA, temperature: 0 },
-    },
+  const modelFor = (name: string) => (ai?.client ?? genAI).getGenerativeModel(
+    { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: GENERIC_LEAD_SCHEMA, temperature: 0 } },
     { timeout: REQUEST_TIMEOUT_MS }
   );
 
@@ -648,11 +681,11 @@ ${conversation}
 - Ничего не придумывай. Не сказал явно — null.`;
 
   try {
-    return await withRetry(async () => {
-      const result = await model.generateContent(prompt);
+    return await onModels(ai, (name, last) => withRetry(async () => {
+      const result = await modelFor(name).generateContent(prompt);
       const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-    });
+    }, { retryTimeout: last }));
   } catch (err: any) {
     console.error("[Gemini Generic Lead] Error:", err?.message);
     return null;
@@ -686,11 +719,8 @@ export async function extractPartnerWithGemini(
   cargo: boolean,
   ai?: CompanyAi | null
 ): Promise<Record<string, unknown> | null> {
-  const model = (ai?.client ?? genAI).getGenerativeModel(
-    {
-      model: ai?.model ?? GEMINI_MODEL,
-      generationConfig: { responseMimeType: "application/json", responseSchema: PARTNER_SCHEMA, temperature: 0 },
-    },
+  const modelFor = (name: string) => (ai?.client ?? genAI).getGenerativeModel(
+    { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: PARTNER_SCHEMA, temperature: 0 } },
     { timeout: REQUEST_TIMEOUT_MS }
   );
 
@@ -721,11 +751,11 @@ ${conversation}
 - Ничего не придумывай.`;
 
   try {
-    return await withRetry(async () => {
-      const result = await model.generateContent(prompt);
+    return await onModels(ai, (name, last) => withRetry(async () => {
+      const result = await modelFor(name).generateContent(prompt);
       const raw = answerText(result.response);
       return JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
-    });
+    }, { retryTimeout: last }));
   } catch (err: any) {
     console.error("[Gemini Partner] Error:", err?.message);
     return null;

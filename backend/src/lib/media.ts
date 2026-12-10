@@ -1,6 +1,6 @@
 import type { Part } from "@google/generative-ai";
 import { createAdminClient } from "./supabase/server";
-import { answerText, genAI, GEMINI_MODEL, withRetry } from "./gemini";
+import { answerText, genAI, onModels, withRetry } from "./gemini";
 import { companyAi } from "./ai-key";
 import type { ClientLanguage, LangTurn } from "./language";
 
@@ -128,8 +128,10 @@ const IMAGE_PROMPT = `Клиент прислал компании эту кар
 
 async function askAboutFile(prompt: string, data: Buffer, mimeType: string, companyId?: string | null) {
   const own = await companyAi(companyId);
-  const model = (own?.client ?? genAI).getGenerativeModel({ model: own?.model ?? GEMINI_MODEL, generationConfig: { temperature: 0 } }, { timeout: 30_000 });
-  const res = await withRetry(() => model.generateContent([{ inlineData: { mimeType, data: data.toString("base64") } }, { text: prompt }]));
+  const res = await onModels(own, (name, last) => {
+    const model = (own?.client ?? genAI).getGenerativeModel({ model: name, generationConfig: { temperature: 0 } }, { timeout: 30_000 });
+    return withRetry(() => model.generateContent([{ inlineData: { mimeType, data: data.toString("base64") } }, { text: prompt }]), { retryTimeout: last });
+  });
   const u = res.response.usageMetadata;
   console.log(`[media] ${mimeType}: токены ${u?.promptTokenCount ?? "?"} → ${u?.candidatesTokenCount ?? "?"}`);
   return answerText(res.response).trim();
