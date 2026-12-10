@@ -1,6 +1,6 @@
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
 import { createAdminClient } from "./supabase/server";
-import { answerText, genAI, GEMINI_MODEL, resolveKnowledgeOwner, withRetry } from "./gemini";
+import { answerText, genAI, onModels, resolveKnowledgeOwner, withRetry } from "./gemini";
 import { companyAi } from "./ai-key";
 import type { AuthCompany } from "./auth";
 import { accountCompany } from "./tenant";
@@ -143,11 +143,13 @@ async function learnFromBatch(company: AuthCompany, accountId: string, dialogs: 
   const seen = ((previous.data ?? []) as { fact: string }[]).map((s) => s.fact);
 
   const own = await companyAi(company.id);
-  const model = (own?.client ?? genAI).getGenerativeModel(
-    { model: own?.model ?? GEMINI_MODEL, generationConfig: { responseMimeType: "application/json", responseSchema: SCHEMA, temperature: 0 } },
+  const modelFor = (name: string) => (own?.client ?? genAI).getGenerativeModel(
+    { model: name, generationConfig: { responseMimeType: "application/json", responseSchema: SCHEMA, temperature: 0 } },
     { timeout: 45_000 }
   );
-  const found = await withRetry(async () => JSON.parse(answerText((await model.generateContent(prompt(company.name, dialogs, content, seen))).response)) as Found[]);
+  const found = await onModels(own, (name, last) =>
+    withRetry(async () => JSON.parse(answerText((await modelFor(name).generateContent(prompt(company.name, dialogs, content, seen))).response)) as Found[], { retryTimeout: last })
+  );
 
   const known = contentText(content);
   const sections = sectionsOf(content);

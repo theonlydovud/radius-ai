@@ -1,5 +1,5 @@
 import { FunctionCallingMode, SchemaType, type Content, type FunctionDeclaration, type Part } from "@google/generative-ai";
-import { answerText, genAI, GEMINI_MODEL, withRetry } from "./gemini";
+import { answerText, genAI, onModels, withRetry } from "./gemini";
 import { companyAi } from "./ai-key";
 import { createAdminClient } from "./supabase/server";
 import { buildLeadStats, fetchLead, fetchLeads, STATUS_GROUPS } from "./leads";
@@ -371,8 +371,8 @@ export async function runAssistant(auth: AuthUser, history: AssistantMessage[], 
 - Отвечай коротко, по делу, на языке пользователя (русский, узбекский или английский). Карточки с заявками и цифрами интерфейс покажет сам — не пересказывай их целиком, дай вывод в 1–3 предложениях.`;
 
   const own = await companyAi(auth.company.id);
-  const model = (own?.client ?? genAI).getGenerativeModel(
-    { model: own?.model ?? GEMINI_MODEL, systemInstruction, tools: [{ functionDeclarations: [...TOOLS, ...cabinet().decls] }], toolConfig: { functionCallingConfig: { mode: FunctionCallingMode.AUTO } } },
+  const modelFor = (name: string) => (own?.client ?? genAI).getGenerativeModel(
+    { model: name, systemInstruction, tools: [{ functionDeclarations: [...TOOLS, ...cabinet().decls] }], toolConfig: { functionCallingConfig: { mode: FunctionCallingMode.AUTO } } },
     { timeout: 30_000 }
   );
   // Диалог собираем сами, без ChatSession: SDK 0.21 шлёт ответы инструментов с ролью "function",
@@ -383,7 +383,11 @@ export async function runAssistant(auth: AuthUser, history: AssistantMessage[], 
     .map((m): Content => ({ role: m.role, parts: [{ text: m.text }] }));
   contents.push({ role: "user", parts: [{ text: message || "Посмотри файл." }, ...files.flatMap(fileParts)] });
 
-  let response = (await withRetry(() => model.generateContent({ contents }))).response;
+  // Первый запрос — по цепочке моделей (основная занята — отвечает следующая). Дальше в этом же
+  // запросе остаёмся на ответившей модели: её вызовы инструментов другая модель может не принять.
+  let used = "";
+  let response = (await onModels(own, (name, last) => withRetry(() => modelFor(name).generateContent({ contents }), { retryTimeout: last }).then((r) => ((used = name), r)))).response;
+  const model = modelFor(used);
   for (let step = 0; step < MAX_STEPS; step++) {
     const calls = response.functionCalls() ?? [];
     if (!calls.length) break;
@@ -421,14 +425,13 @@ export async function runAssistant(auth: AuthUser, history: AssistantMessage[], 
 /** Голос → текст: запись из браузера (webm/ogg/mp4) расшифровывает Gemini. */
 export async function transcribeAudio(base64: string, mimeType: string, companyId?: string) {
   const own = await companyAi(companyId);
-  const model = (own?.client ?? genAI).getGenerativeModel({ model: own?.model ?? GEMINI_MODEL }, { timeout: 30_000 });
-  const res = await withRetry(() =>
-    model.generateContent([
+  const res = await onModels(own, (name, last) => withRetry(() =>
+    (own?.client ?? genAI).getGenerativeModel({ model: name }, { timeout: 30_000 }).generateContent([
       { inlineData: { mimeType, data: base64 } },
       {
         text: "Дословно расшифруй эту голосовую команду (русский, узбекский или английский). Верни только текст команды, без пояснений и кавычек. Если речи нет — верни пустую строку.",
       },
-    ])
+    ]), { retryTimeout: last })
   );
   return answerText(res.response).trim();
 }

@@ -454,8 +454,9 @@ ${replyLanguageRule(message, history, extra.lang)}`;
  * Цепочка моделей: основная (ai.model или GEMINI_MODEL), затем GEMINI_FALLBACK_MODELS по порядку —
  * сначала все flash, Gemma в самом конце. У каждой модели Google свои лимиты, так что, пока у одной
  * кончился лимит или она перегружена, отвечает следующая. Ждём и повторяем только на последней,
- * иначе клиент ждал бы на каждой. Модель, которая упёрлась в лимит, не ответила или которой нет,
- * на время пропускаем (на этом инстансе), чтобы следующие сообщения не тратили на неё время.
+ * иначе клиент ждал бы на каждой. Перегрузка и минутный лимит — запасная отвечает только на этот
+ * запрос, следующий снова идёт к основной. Пропускаем на время (на этом инстансе) только модель,
+ * которая молчит по минуте (30 с), у которой кончился дневной лимит (15 мин) или которой нет (1 ч).
  */
 export async function onModels<T>(ai: CompanyAi | null | undefined, run: (model: string, last: boolean) => Promise<T>): Promise<T> {
   const client: object = ai?.client ?? genAI;
@@ -477,8 +478,8 @@ export async function onModels<T>(ai: CompanyAi | null | undefined, run: (model:
       const switchable = isOverloaded(err) || isTimeout(err) || err instanceof GeminiRateLimitError || err instanceof LeakedThoughtsError || missing;
       if (!switchable) throw first ?? err;
       first ??= err;
-      const restMs = missing ? 3_600_000 : err instanceof GeminiRateLimitError ? (err.daily ? 15 * 60_000 : 60_000) : 30_000;
-      resting.set(model, Date.now() + restMs);
+      const restMs = missing ? 3_600_000 : err instanceof GeminiRateLimitError ? (err.daily ? 15 * 60_000 : 0) : isTimeout(err) ? 30_000 : 0;
+      if (restMs) resting.set(model, Date.now() + restMs);
       const why = missing ? "нет такой модели" : isTimeout(err) ? "не ответила вовремя" : err instanceof GeminiRateLimitError ? (err.daily ? "кончился дневной лимит" : "упёрлась в лимит") : err instanceof LeakedThoughtsError ? "прислала размышления" : "перегружена";
       if (i < models.length - 1) console.warn(`[gemini] ${model}: ${why} — пробую ${models[i + 1]}`);
       else console.error(`[gemini] ${model}: ${why} — моделей больше нет`);
