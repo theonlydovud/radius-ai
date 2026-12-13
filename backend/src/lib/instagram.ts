@@ -73,6 +73,18 @@ export function instagramRedirectUri() {
   return process.env.INSTAGRAM_REDIRECT_URI || frontendUrl("/api/auth/instagram/callback");
 }
 
+/**
+ * Приложения Meta. INSTAGRAM_APP_ID/SECRET — текущее: через него подключаются аккаунты.
+ * INSTAGRAM_OLD_APP_ID/SECRET — прежнее (доступ к нему потерян 2026-12): его вебхуки, echo наших
+ * ответов и колбэки ещё принимаем, пока компании не переподключатся через новое.
+ */
+export function instagramAppIds() {
+  return [process.env.INSTAGRAM_APP_ID, process.env.INSTAGRAM_OLD_APP_ID].map((v) => v?.trim()).filter(Boolean) as string[];
+}
+export function instagramAppSecrets() {
+  return [process.env.INSTAGRAM_APP_SECRET, process.env.INSTAGRAM_OLD_APP_SECRET].map((v) => v?.trim()).filter(Boolean) as string[];
+}
+
 /** state подписываем секретом приложения: в нём едет выбранный агент, подделать нельзя. */
 export function signState(payload: Record<string, unknown>) {
   const body = Buffer.from(JSON.stringify({ ...payload, n: randomBytes(8).toString("hex") })).toString("base64url");
@@ -84,8 +96,12 @@ export function verifyState(state: string | null): Record<string, any> | null {
   if (!state) return null;
   const [body, sig] = state.split(".");
   if (!body || !sig) return null;
-  const expected = createHmac("sha256", process.env.INSTAGRAM_APP_SECRET ?? "").update(body).digest("base64url");
-  if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  // Любым из секретов: вход, начатый до смены приложения, тоже завершится.
+  const ok = instagramAppSecrets().some((secret) => {
+    const expected = createHmac("sha256", secret).update(body).digest("base64url");
+    return sig.length === expected.length && timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  });
+  if (!ok) return null;
   try {
     return JSON.parse(Buffer.from(body, "base64url").toString());
   } catch {
@@ -305,7 +321,7 @@ export async function sendInstagramMessage(
  * принимаем любой из настроенных секретов. Если ни один не задан — не проверяем.
  */
 export function verifyWebhookSignature(rawBody: string, header: string | null) {
-  const secrets = [process.env.INSTAGRAM_APP_SECRET, process.env.FACEBOOK_APP_SECRET].filter(Boolean) as string[];
+  const secrets = [...instagramAppSecrets(), process.env.FACEBOOK_APP_SECRET].filter(Boolean) as string[];
   if (secrets.length === 0) return true;
   if (!header?.startsWith("sha256=")) return false;
   const got = Buffer.from(header.slice(7));
@@ -394,7 +410,7 @@ export async function handleInstagramWebhook(body: any, fixedAccountId?: string)
       if (message.is_echo) {
         // Echo приходит на каждое исходящее сообщение. Наше приложение — точно не человек; чужой app_id
         // (например, Meta Business Suite) ничего не доказывает, поэтому дальше сверяем id сообщения.
-        const ours = message.app_id !== undefined && String(message.app_id) === process.env.INSTAGRAM_APP_ID;
+        const ours = message.app_id !== undefined && instagramAppIds().includes(String(message.app_id));
         const clientId = event.recipient?.id;
         if (!company || !flags?.human_pause || ours || !clientId || !message.mid || !firstTime(message.mid)) continue;
         // Ни текста, ни вложения — это не ответ клиенту, ИИ не останавливаем.

@@ -2,6 +2,7 @@ import { deleteAccountMedia } from "../lib/media";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createAdminClient } from "../lib/supabase/server";
 import { frontendUrl } from "../lib/urls";
+import { instagramAppSecrets } from "../lib/instagram";
 
 /**
  * Колбэки из «Business login settings» приложения Meta. Meta шлёт POST с
@@ -12,13 +13,16 @@ import { frontendUrl } from "../lib/urls";
  */
 
 function parseSignedRequest(signed: string | null): { user_id?: string } | null {
-  const secret = process.env.INSTAGRAM_APP_SECRET;
-  if (!signed || !secret) return null;
+  const secrets = instagramAppSecrets();
+  if (!signed || !secrets.length) return null;
   const [sig, payload] = signed.split(".");
   if (!sig || !payload) return null;
-  const expected = createHmac("sha256", secret).update(payload).digest("base64url");
   const got = sig.replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-  if (got.length !== expected.length || !timingSafeEqual(Buffer.from(got), Buffer.from(expected))) return null;
+  const ok = secrets.some((secret) => {
+    const expected = createHmac("sha256", secret).update(payload).digest("base64url");
+    return got.length === expected.length && timingSafeEqual(Buffer.from(got), Buffer.from(expected));
+  });
+  if (!ok) return null;
   try {
     return JSON.parse(Buffer.from(payload, "base64url").toString());
   } catch {
