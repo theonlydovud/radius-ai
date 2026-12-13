@@ -144,6 +144,18 @@ export function unifiedLoginReady() {
   return Boolean(process.env.META_APP_ID?.trim() && process.env.META_APP_SECRET?.trim() && process.env.META_CONFIG_ID?.trim());
 }
 
+/**
+ * Через какое приложение подключать компанию. Новое — если Instagram у неё ещё нет или подключён уже через него.
+ * Прежнее — если есть аккаунты прежнего: они переезжают отдельно, обновить их доступ можно и там.
+ */
+export async function usesUnifiedLogin(companyId: string) {
+  if (!unifiedLoginReady()) return false;
+  if (process.env.META_LOGIN?.trim() === "unified") return true;
+  const { data, error } = await createAdminClient().from("accounts").select("access_token").eq("company_id", companyId).eq("platform", "instagram");
+  if (error) return false;
+  return (data ?? []).every((a: any) => String(a.access_token ?? "").startsWith(UNIFIED_PREFIX));
+}
+
 /** Окно Unified Login: права заданы в конфигурации, а не в scope. */
 export function unifiedAuthUrl(state: string) {
   const params = new URLSearchParams({
