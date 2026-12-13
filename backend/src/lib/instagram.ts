@@ -151,6 +151,8 @@ export function unifiedAuthUrl(state: string) {
     config_id: process.env.META_CONFIG_ID?.trim() ?? "",
     redirect_uri: instagramRedirectUri(),
     response_type: "code",
+    // Так в ссылке входа, которую даёт Meta: иначе вернётся токен, а не code.
+    override_default_response_type: "true",
     prompt: "login",
     state,
   });
