@@ -1,5 +1,5 @@
 import { createAdminClient } from "../lib/supabase/server";
-import { connectInstagramAccount, exchangeCodeForToken, verifyState } from "../lib/instagram";
+import { connectInstagramAccount, exchangeCodeForToken, exchangeUnifiedCode, verifyState } from "../lib/instagram";
 import { validateKnowledgeSource } from "../lib/agents";
 import { invalidateAccountCache } from "../lib/gemini";
 import { frontendUrl } from "../lib/urls";
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   if (!state || !companyId) return back({ ig_error: "Сессия входа устарела, попробуйте ещё раз." });
 
   try {
-    const token = await exchangeCodeForToken(code);
+    const token = state.u ? await exchangeUnifiedCode(code) : await exchangeCodeForToken(code);
     const profile = await connectInstagramAccount(token);
     const supabase = createAdminClient();
 

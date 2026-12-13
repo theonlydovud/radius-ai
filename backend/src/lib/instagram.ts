@@ -38,6 +38,22 @@ function isInstagramLoginToken(token: string) {
   return token.startsWith("IG");
 }
 
+/**
+ * Вход Unified Login (новые приложения Meta, с 2026): токен системного пользователя, хост
+ * graph.facebook.com, и аккаунт в адресе нужен явно — /me там не Instagram. Поэтому храним
+ * токен вместе с id аккаунта: «fbig:<id>:<токен>».
+ */
+const UNIFIED_PREFIX = "fbig:";
+
+/** Куда и с каким токеном обращаться за этот аккаунт. */
+export function apiFor(stored: string): { base: string; token: string; unified: boolean } {
+  if (stored.startsWith(UNIFIED_PREFIX)) {
+    const [, id, ...rest] = stored.split(":");
+    return { base: `${FB_GRAPH}/${id}`, token: rest.join(":"), unified: true };
+  }
+  return { base: `${isInstagramLoginToken(stored) ? IG_GRAPH : FB_GRAPH}/me`, token: stored, unified: false };
+}
+
 /** Ошибка Graph API с кодом Meta: по нему видно причину, текст бывает слишком общим. */
 export class GraphError extends Error {
   constructor(message: string, readonly code?: number, readonly subcode?: number, readonly trace?: string) {
@@ -77,12 +93,13 @@ export function instagramRedirectUri() {
  * Приложения Meta. INSTAGRAM_APP_ID/SECRET — текущее: через него подключаются аккаунты.
  * INSTAGRAM_OLD_APP_ID/SECRET — прежнее (доступ к нему потерян 2026-12): его вебхуки, echo наших
  * ответов и колбэки ещё принимаем, пока компании не переподключатся через новое.
+ * META_APP_ID/SECRET — приложение с Unified Login (META_CONFIG_ID — его конфигурация входа).
  */
 export function instagramAppIds() {
-  return [process.env.INSTAGRAM_APP_ID, process.env.INSTAGRAM_OLD_APP_ID].map((v) => v?.trim()).filter(Boolean) as string[];
+  return [process.env.INSTAGRAM_APP_ID, process.env.INSTAGRAM_OLD_APP_ID, process.env.META_APP_ID].map((v) => v?.trim()).filter(Boolean) as string[];
 }
 export function instagramAppSecrets() {
-  return [process.env.INSTAGRAM_APP_SECRET, process.env.INSTAGRAM_OLD_APP_SECRET].map((v) => v?.trim()).filter(Boolean) as string[];
+  return [process.env.INSTAGRAM_APP_SECRET, process.env.INSTAGRAM_OLD_APP_SECRET, process.env.META_APP_SECRET].map((v) => v?.trim()).filter(Boolean) as string[];
 }
 
 /** state подписываем секретом приложения: в нём едет выбранный агент, подделать нельзя. */
@@ -121,6 +138,40 @@ export function instagramAuthUrl(state: string) {
     force_reauth: "true",
   });
   return `https://www.instagram.com/oauth/authorize?${params}`;
+}
+
+export function unifiedLoginReady() {
+  return Boolean(process.env.META_APP_ID?.trim() && process.env.META_APP_SECRET?.trim() && process.env.META_CONFIG_ID?.trim());
+}
+
+/** Окно Unified Login: права заданы в конфигурации, а не в scope. */
+export function unifiedAuthUrl(state: string) {
+  const params = new URLSearchParams({
+    client_id: process.env.META_APP_ID?.trim() ?? "",
+    config_id: process.env.META_CONFIG_ID?.trim() ?? "",
+    redirect_uri: instagramRedirectUri(),
+    response_type: "code",
+    prompt: "login",
+    state,
+  });
+  return `https://www.facebook.com/dialog/oauth?${params}`;
+}
+
+/** code → токен системного пользователя вместе с id выбранного Instagram-аккаунта. */
+export async function exchangeUnifiedCode(code: string) {
+  const params = new URLSearchParams({
+    client_id: process.env.META_APP_ID?.trim() ?? "",
+    client_secret: process.env.META_APP_SECRET?.trim() ?? "",
+    redirect_uri: instagramRedirectUri(),
+    code: code.replace(/#_=?_?$/, ""),
+  });
+  const { access_token: token } = await graph(`${FB_GRAPH}/oauth/access_token`, { method: "POST", body: params });
+  if (!token) throw new Error("Meta не вернула access_token.");
+  const r = await graph(`${FB_GRAPH}/me/assigned_instagram_accounts?fields=id,username&access_token=${encodeURIComponent(token)}`);
+  const list = (r.data ?? []) as { id: string; username?: string }[];
+  if (!list.length) throw new Error("Meta не дала доступ ни к одному Instagram. В окне входа выберите профессиональный аккаунт (Бизнес или Автор) и подключите снова.");
+  if (list.length > 1) throw new Error(`Выбрано несколько аккаунтов: ${list.map((a) => `@${a.username ?? a.id}`).join(", ")}. Подключите снова и оставьте в окне входа один.`);
+  return `${UNIFIED_PREFIX}${list[0].id}:${token}`;
 }
 
 /** code → долгоживущий (60 дней) токен. */
@@ -197,6 +248,11 @@ export type InstagramProfile = { platform_account_id: string; username: string }
  * Для Instagram Login это поле user_id (не id — тот app-scoped).
  */
 export async function getInstagramProfile(token: string): Promise<InstagramProfile> {
+  const api = apiFor(token);
+  if (api.unified) {
+    const me = await graph(`${api.base}?fields=id,username&access_token=${encodeURIComponent(api.token)}`);
+    return { platform_account_id: String(me.id), username: me.username ?? "" };
+  }
   if (isInstagramLoginToken(token)) {
     const me = await graph(`${IG_GRAPH}/me?fields=user_id,username&access_token=${encodeURIComponent(token)}`);
     return { platform_account_id: String(me.user_id ?? me.id), username: me.username ?? "" };
@@ -212,17 +268,17 @@ export async function getInstagramProfile(token: string): Promise<InstagramProfi
 
 /** Подписывает аккаунт на вебхук messages (без этого Meta не шлёт события). */
 export async function subscribeInstagramWebhooks(token: string) {
-  const host = isInstagramLoginToken(token) ? IG_GRAPH : FB_GRAPH;
+  const api = apiFor(token);
   await graph(
-    `${host}/me/subscribed_apps?subscribed_fields=messages&access_token=${encodeURIComponent(token)}`,
+    `${api.base}/subscribed_apps?subscribed_fields=messages&access_token=${encodeURIComponent(api.token)}`,
     { method: "POST" }
   );
 }
 
 /** На какие поля вебхука аккаунт подписан на стороне Meta (для диагностики). */
 export async function getInstagramSubscriptions(token: string): Promise<string[]> {
-  const host = isInstagramLoginToken(token) ? IG_GRAPH : FB_GRAPH;
-  const r = await graph(`${host}/me/subscribed_apps?access_token=${encodeURIComponent(token)}`);
+  const api = apiFor(token);
+  const r = await graph(`${api.base}/subscribed_apps?access_token=${encodeURIComponent(api.token)}`);
   const rows: any[] = r.data ?? [];
   return [...new Set(rows.flatMap((row) => row.subscribed_fields ?? []))].map(String);
 }
@@ -287,7 +343,7 @@ export async function sendInstagramMessage(
   opts: { sessionId: string; canSend?: () => Promise<boolean> }
 ) {
   const supabase = createAdminClient();
-  const host = isInstagramLoginToken(token) ? IG_GRAPH : FB_GRAPH;
+  const api = apiFor(token);
   const sent: string[] = [];
   for (const part of splitMessage(text)) {
     const record = () => supabase.from("sent_messages").insert({ session_id: opts.sessionId, text: part }).select("id").single();
@@ -300,9 +356,9 @@ export async function sendInstagramMessage(
       if (out) await supabase.from("sent_messages").delete().eq("id", out.id);
       break;
     }
-    const res = await graph(`${host}/me/messages`, {
+    const res = await graph(`${api.base}/messages`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${api.token}` },
       body: JSON.stringify({ recipient: { id: recipientId }, message: { text: part } }),
     });
     sent.push(part);
@@ -439,8 +495,9 @@ async function clientName(token: string, senderId: string) {
   if (cached) return cached;
   let name = "Клиент Instagram";
   try {
-    if (isInstagramLoginToken(token)) {
-      const u = await graph(`${IG_GRAPH}/${senderId}?fields=username,name&access_token=${encodeURIComponent(token)}`);
+    const api = apiFor(token);
+    if (api.unified || isInstagramLoginToken(token)) {
+      const u = await graph(`${api.unified ? FB_GRAPH : IG_GRAPH}/${senderId}?fields=username,name&access_token=${encodeURIComponent(api.token)}`);
       name = u.name || (u.username ? `@${u.username}` : name);
     }
   } catch {

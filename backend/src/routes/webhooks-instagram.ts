@@ -13,9 +13,9 @@ export async function GET(req: Request) {
   const mode = searchParams.get("hub.mode");
   const token = searchParams.get("hub.verify_token");
   const challenge = searchParams.get("hub.challenge");
-  const expected = process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN || process.env.INSTAGRAM_VERIFY_TOKEN;
+  const expected = [process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN || process.env.INSTAGRAM_VERIFY_TOKEN, process.env.META_WEBHOOK_VERIFY_TOKEN?.trim()].filter(Boolean);
 
-  if (mode === "subscribe" && expected && token === expected) {
+  if (mode === "subscribe" && token && expected.includes(token)) {
     return new Response(challenge ?? "", { status: 200 });
   }
   return new Response("Forbidden", { status: 403 });
