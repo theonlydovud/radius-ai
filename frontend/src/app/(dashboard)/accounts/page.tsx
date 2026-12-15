@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/badge";
 import { cn, formatDate } from "@/lib/utils";
 import type { AccountPublic } from "@/types";
 import { InstagramSetup } from "@/components/instagram-setup";
+import { InstagramTesterStep } from "@/components/instagram-tester";
 import { useAccountFilter } from "@/components/account-switcher";
 import { useCurrentUser } from "@/components/current-user";
 import { instagramLimit } from "@/components/instagram-accounts-card";
@@ -202,7 +203,10 @@ export default function AccountsPage() {
               </div>
 
               {igMode === "login" ? (
-                <InstagramSetup onReady={setIgReady} />
+                <>
+                  <InstagramTesterStep />
+                  <InstagramSetup onReady={setIgReady} />
+                </>
               ) : (
                 <>
                   <div className="space-y-1.5">
