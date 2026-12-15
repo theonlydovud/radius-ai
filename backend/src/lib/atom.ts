@@ -18,7 +18,8 @@ import { frontendUrl } from "./urls";
 
 const URL_ = process.env.ATOM_URL?.trim() || "https://mdgdnvcbgfncmyyqbmet.supabase.co/rest/v1/rpc/dexa_lead";
 // Публичный (publishable) ключ проекта ATOM; доступ даёт только секрет p_key = ATOM_DEXA_KEY.
-const APIKEY = process.env.ATOM_APIKEY?.trim() || "sb_publishable_KNH_K9prB6U2oZLeENyMrw_8KTeoKl5";
+export const ATOM_APIKEY = process.env.ATOM_APIKEY?.trim() || "sb_publishable_KNH_K9prB6U2oZLeENyMrw_8KTeoKl5";
+const APIKEY = ATOM_APIKEY;
 const RETRIES = 3;
 const RETRY_PAUSE_MS = [2_000, 4_000, 8_000];
 

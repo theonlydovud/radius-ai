@@ -2,6 +2,7 @@ import { background } from "../lib/background";
 import { timingSafeEqual } from "node:crypto";
 import { clearCookie, clientIp, COMPANY_COOKIE, companyToken, describeCompany, platformToken, setCookie, startSession, USER_COOKIE } from "../lib/auth";
 import { getPlans } from "../lib/plans";
+import { normalizeCode } from "../lib/billing";
 import { consumeSignup, createSignup, dexaBotSecret, dexaBotToken, handleDexaBotUpdate, signupStatus } from "../lib/dexa-bot";
 
 /**
@@ -40,7 +41,9 @@ export const start = {
       const lang = ["ru", "uz", "en"].includes(body?.lang) ? body.lang : undefined;
       // Тариф, выбранный на странице регистрации: пробный период пойдёт на нём.
       const plan = (await getPlans()).find((p) => p.code === body?.plan)?.code;
-      return json({ data: await createSignup({ lang, plan, ip, userAgent: req.headers.get("user-agent") ?? undefined }) });
+      // Код продавца из реферальной ссылки или промокод: клиент закрепится за ним при создании аккаунта.
+      const ref = normalizeCode(body?.ref) ?? undefined;
+      return json({ data: await createSignup({ lang, plan, ref, ip, userAgent: req.headers.get("user-agent") ?? undefined }) });
     } catch (e: any) {
       console.error("[signup] start:", e?.message);
       return json({ error: "Регистрация через Telegram временно недоступна." }, 503);

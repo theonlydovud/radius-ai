@@ -5,6 +5,7 @@ import { backendUrl } from "./urls";
 import { invalidateAuthCache, TRIAL_DAYS } from "./auth";
 import { DEFAULT_PLAN, findPlan, getPlans } from "./plans";
 import { isPlatformAdmin } from "./platform";
+import { assignSeller, sellerByCode } from "./billing";
 
 /**
  * Бот DexaAI: регистрация и вход в один клик + база подписчиков для рассылок.
@@ -52,13 +53,14 @@ export async function ensureDexaBotWebhook() {
 // Коды входа
 // ---------------------------------------------------------------------
 
-export async function createSignup(meta: { lang?: string; plan?: string; ip?: string; userAgent?: string }) {
+export async function createSignup(meta: { lang?: string; plan?: string; ref?: string; ip?: string; userAgent?: string }) {
   const username = await dexaBotUsername();
   if (!username) throw new Error("Бот DexaAI не настроен (DEXA_BOT_TOKEN).");
   const nonce = randomBytes(18).toString("base64url"); // 24 символа A-Za-z0-9_- — подходит для ?start=
-  const { error } = await createAdminClient()
-    .from("dexa_signups")
-    .insert({ nonce, lang: meta.lang ?? null, ip: meta.ip ?? null, user_agent: meta.userAgent?.slice(0, 300) ?? null, ...(meta.plan ? { plan: meta.plan } : {}) });
+  const row = { nonce, lang: meta.lang ?? null, ip: meta.ip ?? null, user_agent: meta.userAgent?.slice(0, 300) ?? null, ...(meta.plan ? { plan: meta.plan } : {}) };
+  let { error } = await createAdminClient().from("dexa_signups").insert(meta.ref ? { ...row, ref: meta.ref } : row);
+  // Колонки ref ещё нет (до migration-sellers.sql) — регистрация не должна ломаться из-за кода продавца.
+  if (error && meta.ref && /\bref\b/.test(error.message)) ({ error } = await createAdminClient().from("dexa_signups").insert(row));
   if (error) throw new Error(error.message);
   return { nonce, url: `https://t.me/${username}?start=${nonce}` };
 }
@@ -167,7 +169,7 @@ async function rememberBotUser(from: any) {
 }
 
 /** Аккаунт по Telegram ID; нет — новая компания в статусе pending и её владелец. */
-async function accountFor(from: any, planCode?: string | null) {
+async function accountFor(from: any, planCode?: string | null, ref?: string | null) {
   const supabase = createAdminClient();
   const { data: existing } = await supabase.from("app_users").select("id").eq("telegram_id", from.id).maybeSingle();
   if (existing) return { userId: existing.id as string, isNew: false, plan: null };
@@ -196,6 +198,11 @@ async function accountFor(from: any, planCode?: string | null) {
     .single();
   if (ue) throw new Error(ue.message);
   invalidateAuthCache();
+  // Пришёл по ссылке или с промокодом продавца — закрепляем навсегда. Неизвестный код ничему не мешает.
+  if (ref) {
+    const seller = await sellerByCode(ref).catch(() => null);
+    if (seller) await assignSeller(company.id, seller.id, "ref").catch((e) => console.error(`[dexa-bot] продавец не закреплён: ${e?.message}`));
+  }
   return { userId: user.id as string, isNew: true, plan: plan.name };
 }
 
@@ -268,7 +275,7 @@ export async function handleDexaBotUpdate(update: any) {
     return;
   }
 
-  const { userId, isNew, plan } = await accountFor(from, signup.plan);
+  const { userId, isNew, plan } = await accountFor(from, signup.plan, signup.ref);
   await supabase
     .from("dexa_signups")
     .update({ confirmed_at: new Date().toISOString(), telegram_id: from.id, user_id: userId, is_new: isNew })

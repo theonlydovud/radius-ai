@@ -33,6 +33,8 @@ import * as leadsId from "./routes/leads-id";
 import * as messages from "./routes/messages";
 import * as plans from "./routes/plans";
 import * as platform from "./routes/platform";
+import * as finance from "./routes/finance";
+import * as seller from "./routes/seller";
 import * as companySettings from "./routes/company-settings";
 import * as profileTelegram from "./routes/profile-telegram";
 import * as rules from "./routes/rules";
@@ -86,6 +88,17 @@ const PUBLIC_PATHS = new Set([
   "/api/platform/action",
   "/api/platform/security",
   "/api/platform/features",
+  "/api/platform/finance",
+  "/api/platform/payments",
+  "/api/platform/invoices",
+  "/api/platform/sellers",
+  "/api/platform/payouts",
+  "/api/platform/expenses",
+  "/api/platform/payment-details",
+  "/api/platform/promo",
+  // Продавец: проверка — внутри (своя кука продавца).
+  "/api/seller",
+  "/api/seller/action",
   "/api/auth/me",
   "/api/auth/login",
   "/api/auth/select",
@@ -101,7 +114,8 @@ const PUBLIC_PATHS = new Set([
   "/api/signup/status",
   "/api/signup/complete",
 ]);
-const PUBLIC_PREFIXES = ["/api/webhooks/"];
+// Счёт по секретной ссылке — без входа.
+const PUBLIC_PREFIXES = ["/api/webhooks/", "/api/invoice/"];
 
 /** Заявки и статистика: всё, что есть у менеджера и супер-админа. Чьи именно заявки — решают сами хендлеры. */
 function leadsAllowed(method: string, path: string) {
@@ -187,6 +201,7 @@ mount("/api/signup/complete", signup.complete);
 mount("/api/telegram/dexa-bot", signup.webhook);
 mount("/api/cabinet", cabinet.company);
 mount("/api/cabinet/connect", cabinet.connect);
+mount("/api/cabinet/promo", cabinet.promo);
 mount("/api/assistant/transcribe", assistant.transcribe);
 mount("/api/accounts/:id/test", accountsTest);
 mount("/api/auth/instagram", authInstagram);
@@ -216,6 +231,17 @@ mount("/api/platform/overview", platform.overview);
 mount("/api/platform/action", platform.action);
 mount("/api/platform/security", platform.security);
 mount("/api/platform/features", platform.features);
+mount("/api/platform/finance", finance.finance);
+mount("/api/platform/payments", finance.payments);
+mount("/api/platform/invoices", finance.invoices);
+mount("/api/platform/sellers", finance.sellers);
+mount("/api/platform/payouts", finance.payouts);
+mount("/api/platform/expenses", finance.expenses);
+mount("/api/platform/payment-details", finance.paymentDetails);
+mount("/api/platform/promo", finance.promo);
+mount("/api/seller", seller.dashboard);
+mount("/api/seller/action", seller.action);
+mount("/api/invoice/:token", seller.publicInvoice);
 mount("/api/settings/company", companySettings);
 mount("/api/profile/telegram", profileTelegram);
 mount("/api/rules", rules);

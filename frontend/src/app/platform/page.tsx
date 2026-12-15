@@ -33,6 +33,8 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { goToWorkspace } from "@/lib/workspace";
+import { FinanceTab } from "@/components/finance/finance-tab";
+import { SellersTab } from "@/components/finance/sellers-tab";
 import { cn } from "@/lib/utils";
 
 /**
@@ -65,6 +67,8 @@ type Company = {
   current: boolean;
   /** Своя/тестовая: не считается в выручке. */
   test: boolean;
+  /** Продавец DexaAI, за которым закреплён клиент. */
+  seller?: { id: string; name: string } | null;
 };
 
 type Overview = {
@@ -135,7 +139,10 @@ export default function PlatformPage() {
 function PlatformPanel() {
   const router = useRouter();
   const params = useSearchParams();
-  const [tab, setTab] = useState(params.get("tab") === "security" ? "security" : params.get("tab") === "companies" ? "companies" : params.get("tab") === "features" ? "features" : "overview");
+  const [tab, setTab] = useState(() => {
+    const t = params.get("tab");
+    return t && ["security", "companies", "features", "finance", "sellers"].includes(t) ? t : "overview";
+  });
   const [overview, setOverview] = useState<Overview | null>(null);
   const [rows, setRows] = useState<Company[] | null>(null);
   const [events, setEvents] = useState<SecurityEvent[] | null>(null);
@@ -257,9 +264,11 @@ function PlatformPanel() {
 
       <main className="mx-auto max-w-6xl px-4 py-6 md:px-8">
         <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
+          <TabsList className="max-w-full overflow-x-auto">
             <TabsTrigger value="overview">Обзор</TabsTrigger>
             <TabsTrigger value="companies">Компании{rows ? ` · ${rows.length}` : ""}</TabsTrigger>
+            <TabsTrigger value="finance">Финансы</TabsTrigger>
+            <TabsTrigger value="sellers">Продавцы</TabsTrigger>
             <TabsTrigger value="features">Функции{off?.length ? ` · выкл. ${off.length}` : ""}</TabsTrigger>
             <TabsTrigger value="security" className="gap-1.5">
               Безопасность
@@ -272,6 +281,8 @@ function PlatformPanel() {
         {error && <p className="mt-4 text-sm text-red-600">{error}</p>}
 
         {tab === "overview" && <OverviewTab overview={overview} onOpen={setTab} />}
+        {tab === "finance" && <FinanceTab />}
+        {tab === "sellers" && <SellersTab />}
 
         {tab === "companies" && (
           <div className="mt-5">
@@ -503,6 +514,7 @@ function CompanyCard({ c, busy, onEnter, onAction, onSecurity, offForAll, onSwit
               {c.usage.messages_limit ? ` / ${fmt.format(c.usage.messages_limit)}${pct !== null ? ` (${pct}%)` : ""}` : ""}
             </span>
             {c.usage.period_end && <span>до {date(c.usage.period_end)}</span>}
+            {c.seller && <span>продавец: {c.seller.name}</span>}
             {c.subdomain && <span>{c.subdomain}.dexa.uz</span>}
             <span>с {date(c.created_at)}</span>
           </p>

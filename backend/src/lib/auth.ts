@@ -172,6 +172,24 @@ export async function platformSession(req: Request): Promise<{ telegramId: strin
   return { telegramId: String(p.tg), companyId: p.c ?? null };
 }
 
+/**
+ * Продавец DexaAI (таблица sellers): своя кука входа той же dexa_u, тип «s». В токене — отпечаток
+ * хеша пароля: смена пароля или отключение продавца сразу закрывают вход.
+ */
+export function sellerToken(seller: { id: string; password_hash: string }) {
+  return sign({ t: "s", id: seller.id, v: fingerprint(seller.password_hash), exp: Math.floor(Date.now() / 1000) + YEAR_S });
+}
+
+export type SellerSession = { id: string; name: string; phone: string | null; login: string; code: string };
+
+export async function sellerSession(req: Request): Promise<SellerSession | null> {
+  const p = unsign(readCookies(req)[USER_COOKIE]);
+  if (p?.t !== "s" || typeof p.id !== "string") return null;
+  const { data } = await createAdminClient().from("sellers").select("id, name, phone, login, code, password_hash, is_active").eq("id", p.id).maybeSingle();
+  if (!data || !data.is_active || fingerprint(data.password_hash) !== p.v) return null;
+  return { id: data.id, name: data.name, phone: data.phone ?? null, login: data.login, code: data.code };
+}
+
 export function userToken(user: { id: string; password_hash?: string | null; telegram_id?: number | string | null }, sessionId?: string) {
   return sign({ t: "u", id: user.id, v: userStamp(user), ...(sessionId ? { s: sessionId } : {}), exp: Math.floor(Date.now() / 1000) + YEAR_S });
 }

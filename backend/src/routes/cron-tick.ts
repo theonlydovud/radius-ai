@@ -11,6 +11,7 @@ import { cleanupMedia } from "../lib/media";
 import { cleanupSentMessages } from "../lib/instagram";
 import { isLearningTime, nightStart, runLearning, sendLearningDigest } from "../lib/learning";
 import { backfillAtom } from "../lib/atom";
+import { flushAtomFinance } from "../lib/atom-finance";
 
 /**
  * POST /api/cron/tick — раз в минуту. На Vercel нет постоянного процесса, поэтому всё,
@@ -24,7 +25,8 @@ import { backfillAtom } from "../lib/atom";
  *   - раз в сутки — удаление файлов клиентов старше 30 дней;
  *   - раз в час — вебхуки ботов Telegram смотрят на нас;
  *   - раз в сутки — продление токенов Instagram (живут 60 дней);
- *   - один раз — выгрузка открытых заявок Radius в ATOM (force=atom — ещё раз).
+ *   - один раз — выгрузка открытых заявок Radius в ATOM (force=atom — ещё раз);
+ *   - платежи и выплаты бонусов, ещё не ушедшие в ATOM (lib/atom-finance.ts).
  * Повторный или одновременный тик безопасен: напоминания и ответы защищены отметками в базе.
  */
 function authorized(req: Request) {
@@ -69,6 +71,8 @@ async function tick(req: Request) {
   }
   // Выгрузка идёт дольше, чем планировщик ждёт ответа, — в фоне; после первой отметки тики её пропускают.
   if (process.env.ATOM_DEXA_KEY) background(backfillAtom(force === "atom"), "atom-backfill");
+  // Платежи и выплаты бонусов, ещё не ушедшие в ATOM (давно не уходящие — раз в час).
+  tasks.push(step("atom-finance", () => flushAtomFinance(now.getUTCMinutes() === 40)));
   return Response.json({ ok: true, at: now.toISOString(), steps: await Promise.all(tasks) });
 }
 

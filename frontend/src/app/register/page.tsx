@@ -11,15 +11,26 @@ import { locale, t } from "@/lib/i18n";
 import { POPULAR_PLAN, usePlans } from "@/lib/plans";
 import { cn } from "@/lib/utils";
 import { goToWorkspace } from "@/lib/workspace";
+import { cleanRef, rememberRef } from "@/lib/referral";
+import { Input } from "@/components/ui/input";
 
 /**
  * Регистрация в DexaAI: выбрать тариф и нажать одну кнопку — вход через Telegram-бота, без паролей.
  * 14 дней бесплатно на выбранном тарифе. ?plan=pro — тариф, выбранный на лендинге.
+ * ?ref=<код> — реферальная ссылка продавца (или промокод в поле ниже): клиент закрепится за продавцом.
  */
 function RegisterCard() {
   const router = useRouter();
   const plans = usePlans();
-  const fromUrl = useSearchParams().get("plan");
+  const search = useSearchParams();
+  const fromUrl = search.get("plan");
+  const [promo, setPromo] = useState("");
+  const [promoOpen, setPromoOpen] = useState(false);
+  // Код из ссылки продавца запоминаем: человек может вернуться и зарегистрироваться позже.
+  useEffect(() => {
+    const code = rememberRef(search.get("ref"));
+    if (code) setPromo(code);
+  }, [search]);
   const [plan, setPlan] = useState(fromUrl && ["start", "business", "pro"].includes(fromUrl) ? fromUrl : POPULAR_PLAN);
   const fmt = new Intl.NumberFormat(locale());
   const chosen = plans.find((p) => p.code === plan) ?? plans[0];
@@ -96,8 +107,27 @@ function RegisterCard() {
       )}
 
       <div className="mt-6">
-        <TelegramAuthButton label={t("Начать 14 дней бесплатно")} plan={plan} />
+        <TelegramAuthButton label={t("Начать 14 дней бесплатно")} plan={plan} refCode={cleanRef(promo) || undefined} />
       </div>
+      {promo && !promoOpen ? (
+        <p className="mt-3 text-center text-xs text-slate-500">
+          {t("Промокод: {0}", promo)} ·{" "}
+          <button type="button" className="text-brand hover:underline" onClick={() => setPromoOpen(true)}>
+            {t("изменить")}
+          </button>
+        </p>
+      ) : promoOpen ? (
+        <div className="mt-3">
+          <Input value={promo} onChange={(e) => setPromo(e.target.value.toUpperCase())} placeholder={t("Промокод менеджера DexaAI")} maxLength={16} className="text-center uppercase" aria-label={t("Промокод")} />
+          {promo && !cleanRef(promo) && <p className="mt-1 text-center text-xs text-red-600">{t("Промокод: латинские буквы и цифры.")}</p>}
+        </div>
+      ) : (
+        <p className="mt-3 text-center text-xs">
+          <button type="button" className="text-slate-500 hover:text-brand hover:underline" onClick={() => setPromoOpen(true)}>
+            {t("Есть промокод?")}
+          </button>
+        </p>
+      )}
       <p className="mt-3 text-center text-xs text-slate-400">{t("Регистрация через Telegram-бота: одна кнопка, без паролей и форм.")}</p>
 
       <p className="mt-5 text-center text-sm text-slate-500">

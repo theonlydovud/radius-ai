@@ -30,7 +30,8 @@ type Phase = "idle" | "starting" | "waiting" | "done" | "expired" | "error";
 
 /** plan — тариф, выбранный при регистрации: пробный период пойдёт на нём (при входе не нужен). */
 /** returnTo — внутренняя страница, с которой отправили на вход (например, /connect). */
-export function TelegramAuthButton({ label, plan, returnTo }: { label: string; plan?: string; returnTo?: string | null }) {
+/** refCode — код продавца (реферальная ссылка или промокод): новый аккаунт закрепится за ним. */
+export function TelegramAuthButton({ label, plan, returnTo, refCode }: { label: string; plan?: string; returnTo?: string | null; refCode?: string }) {
   const router = useRouter();
   const [phase, setPhase] = useState<Phase>("idle");
   const [link, setLink] = useState("");
@@ -96,7 +97,7 @@ export function TelegramAuthButton({ label, plan, returnTo }: { label: string; p
       const res = await fetch("/api/signup/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lang: getLang(), plan }),
+        body: JSON.stringify({ lang: getLang(), plan, ...(refCode ? { ref: refCode } : {}) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error ?? "Регистрация через Telegram временно недоступна.");

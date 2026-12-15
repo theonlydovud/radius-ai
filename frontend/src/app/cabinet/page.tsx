@@ -20,7 +20,7 @@ import { cn, formatDate } from "@/lib/utils";
  */
 
 type Profile = Record<string, string | null>;
-type Cabinet = { id: string; name: string; status: string; trial_ends_at: string | null; profile: Profile; connect_requested_at: string | null };
+type Cabinet = { id: string; name: string; status: string; trial_ends_at: string | null; profile: Profile; connect_requested_at: string | null; has_seller?: boolean };
 
 const FIELDS: { key: string; label: string; placeholder?: string; wide?: boolean }[] = [
   { key: "industry", label: "Сфера деятельности", placeholder: "Логистика, обучение, магазин…" },
@@ -56,6 +56,9 @@ export default function CabinetPage() {
   const [saved, setSaved] = useState(false);
   const [requesting, setRequesting] = useState(false);
   const [error, setError] = useState("");
+  const [promo, setPromo] = useState("");
+  const [promoBusy, setPromoBusy] = useState(false);
+  const [promoError, setPromoError] = useState("");
 
   useEffect(() => {
     fetch("/api/cabinet", { cache: "no-store" })
@@ -102,6 +105,22 @@ export default function CabinetPage() {
       setError(t(e?.message || "Не удалось отправить заявку."));
     } finally {
       setRequesting(false);
+    }
+  }
+
+  async function applyPromo(e: React.FormEvent) {
+    e.preventDefault();
+    setPromoBusy(true);
+    setPromoError("");
+    try {
+      const res = await fetch("/api/cabinet/promo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: promo }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error ?? "Не удалось применить промокод.");
+      setData(j.data);
+    } catch (e: any) {
+      setPromoError(t(e?.message || "Не удалось применить промокод."));
+    } finally {
+      setPromoBusy(false);
     }
   }
 
@@ -244,6 +263,22 @@ export default function CabinetPage() {
                 )}
               </div>
             </div>
+
+            {data && !data.has_seller && (
+              <form onSubmit={applyPromo} className="rounded-2xl border border-slate-200 bg-surface p-5 shadow-sm">
+                <Label htmlFor="cab-promo" className="text-sm font-semibold text-slate-900">
+                  {t("Промокод менеджера DexaAI")}
+                </Label>
+                <p className="mt-1 text-xs text-slate-500">{t("Если вас подключает наш менеджер, введите его промокод: он будет сопровождать вашу компанию.")}</p>
+                <div className="mt-3 flex gap-2">
+                  <Input id="cab-promo" value={promo} onChange={(e) => setPromo(e.target.value.toUpperCase())} maxLength={16} className="uppercase" />
+                  <Button type="submit" variant="outline" disabled={promoBusy || promo.trim().length < 4}>
+                    {promoBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : t("Применить")}
+                  </Button>
+                </div>
+                {promoError && <p className="mt-2 text-xs text-red-600">{promoError}</p>}
+              </form>
+            )}
 
             <div className="rounded-2xl border border-slate-200 bg-surface p-5 shadow-sm">
               <p className="text-sm font-semibold text-slate-900">{t("Как подключиться")}</p>

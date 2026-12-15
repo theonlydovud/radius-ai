@@ -1,6 +1,7 @@
 import { createAdminClient } from "../lib/supabase/server";
 import { describeCompany, invalidateAuthCache } from "../lib/auth";
 import { notifyDexaAdmins } from "../lib/dexa-bot";
+import { assignSeller, sellerByCode } from "../lib/billing";
 import type { RouteContext } from "../index";
 
 /**
@@ -8,6 +9,7 @@ import type { RouteContext } from "../index";
  *   GET  /api/cabinet           → компания, анкета, отправлена ли заявка на подключение
  *   PUT  /api/cabinet           { name, profile }  — анкета компании
  *   POST /api/cabinet/connect                       — «Подключить ИИ-менеджера» → уведомление владельцу DexaAI
+ *   POST /api/cabinet/promo   { code }              — промокод продавца: клиент закрепляется за ним навсегда
  * Только своя компания: id берётся из входа, не из запроса.
  */
 
@@ -43,6 +45,8 @@ async function view(c: any) {
     plan: info.plan,
     profile: c.profile ?? {},
     connect_requested_at: c.connect_requested_at ?? null,
+    // Промокод продавца уже введён (или клиент пришёл по его ссылке) — поле не показываем.
+    has_seller: Boolean(c.seller_id),
   };
 }
 
@@ -63,6 +67,18 @@ export const company = {
 
     const { error } = await createAdminClient().from("companies").update({ name, profile }).eq("id", ctx.auth!.company.id);
     if (error) return Response.json({ error: error.message }, { status: 500 });
+    invalidateAuthCache();
+    return Response.json({ data: await view(await load(ctx.auth!.company.id)) });
+  },
+};
+
+export const promo = {
+  async POST(req: Request, ctx: RouteContext) {
+    if (ctx.auth!.role !== "owner") return Response.json({ error: "Промокод вводит владелец." }, { status: 403 });
+    const body = await req.json().catch(() => ({}));
+    const seller = await sellerByCode(body.code);
+    if (!seller) return Response.json({ error: "Промокод не найден." }, { status: 400 });
+    if (!(await assignSeller(ctx.auth!.company.id, seller.id, "promo"))) return Response.json({ error: "У вашей компании уже есть менеджер DexaAI." }, { status: 400 });
     invalidateAuthCache();
     return Response.json({ data: await view(await load(ctx.auth!.company.id)) });
   },

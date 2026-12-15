@@ -45,6 +45,9 @@ export const companies = {
       supabase.from("app_users").select("id, company_id, name, role, is_active, login"),
       supabase.from("security_events").select("company_id, severity").eq("reviewed", false),
     ]);
+    // Продавцы (до migration-sellers.sql таблицы нет — пусто).
+    const { data: sellerRows } = await supabase.from("sellers").select("id, name");
+    const sellerName = new Map((sellerRows ?? []).map((s: any) => [s.id, s.name]));
     const data = await Promise.all(
       (rows ?? []).map(async (c: any) => {
         const info = await describeCompany(c);
@@ -71,6 +74,7 @@ export const companies = {
           users: (users ?? []).filter((u: any) => u.company_id === c.id && u.is_active).map((u: any) => ({ id: u.id, name: u.name, role: u.role, login: u.login })),
           current: c.id === p.companyId,
           test: isTestCompany(c),
+          seller: c.seller_id ? { id: c.seller_id, name: sellerName.get(c.seller_id) ?? "—" } : null,
         };
       })
     );

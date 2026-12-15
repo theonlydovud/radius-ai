@@ -12,6 +12,7 @@ import {
   isLocked,
   recordFailure,
   sessionCompany,
+  sellerToken,
   sessionState,
   platformSession,
   platformToken,
@@ -21,6 +22,13 @@ import {
   verifyPassword,
 } from "../lib/auth";
 import { isPlatformAdmin, platformLoginFor } from "../lib/platform";
+import { createAdminClient } from "../lib/supabase/server";
+
+async function findSellerByLogin(login: string) {
+  // До migration-sellers.sql таблицы нет — просто никого не находим.
+  const { data } = await createAdminClient().from("sellers").select("id, password_hash, is_active").eq("login", login).maybeSingle();
+  return data as { id: string; password_hash: string; is_active: boolean } | null;
+}
 
 function json(data: unknown, status = 200, cookies: string[] = []) {
   const headers = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -92,6 +100,14 @@ export const login = {
     }
 
     const user = company ? null : await findUserByLogin(loginName);
+    // Продавец DexaAI: свой кабинет, без компании.
+    if (!company && !user) {
+      const seller = await findSellerByLogin(loginName);
+      if (seller && seller.is_active && (await verifyPassword(password, seller.password_hash))) {
+        clearFailures(key);
+        return json({ data: { next: "seller" } }, 200, [...clearCookie(COMPANY_COOKIE, req), setCookie(USER_COOKIE, sellerToken(seller), req)]);
+      }
+    }
     if (user && user.is_active && (await verifyPassword(password, user.password_hash))) {
       clearFailures(key);
       const userCompany = await findCompany(user.company_id);
